@@ -7,6 +7,13 @@ import { createBrightStarfield, createGalaxyBand, createStarfield } from './Star
 import type { NebulaTheme } from './nebulaThemes'
 import { SUMMON_NODE_ID } from '../system/systemNodes'
 import { toVector3, type SummonStar } from '../summon/summonUtils'
+import {
+  createKnowledgeLayout,
+  getKnowledgeNodeRadius,
+  isClusterNode,
+  isContentNode,
+  MAX_NODE_VISUAL_SCALE,
+} from './nodeCollisionAvoidance'
 
 type SelectionSource = 'touch' | 'mouse' | 'pointerGesture' | 'search'
 
@@ -79,14 +86,6 @@ const getNodeColor = (node?: KnowledgeNode) => {
   return typeColors[node?.type ?? 'topic'] ?? typeColors.topic
 }
 
-const clusterPositions: Record<string, THREE.Vector3> = {
-  '核心群集': new THREE.Vector3(0, 0, 0),
-  '資訊科技': new THREE.Vector3(-12, 4, 0),
-  '教檢': new THREE.Vector3(10, 4, -3),
-  '教學資源': new THREE.Vector3(-5, -8, 4),
-  '我的作品': new THREE.Vector3(11, -6, 3),
-}
-
 const makeHaloMaterial = (color: number, opacity: number) => new THREE.MeshBasicMaterial({
   color,
   transparent: true,
@@ -94,12 +93,6 @@ const makeHaloMaterial = (color: number, opacity: number) => new THREE.MeshBasic
   blending: THREE.AdditiveBlending,
   depthWrite: false,
 })
-
-const isClusterNode = (node: KnowledgeNode) => node.tags?.includes('cluster') ?? false
-
-const isContentNode = (node: KnowledgeNode) => (
-  !!node.url || (node.contentType === 'image' && !!node.imageUrl) || ['resource', 'website', 'project', 'file'].includes(node.type)
-) && !isClusterNode(node)
 
 export const blackHoleEffectFlags: {
   enableBlackHoleFade: boolean
@@ -599,7 +592,7 @@ const getScreenHit = (
     const sx = (projected.x * 0.5 + 0.5) * viewportWidth
     const sy = (-projected.y * 0.5 + 0.5) * viewportHeight
     const node = mesh.userData.node as KnowledgeNode
-    const radius = isClusterNode(node) ? 0.68 : isContentNode(node) ? 0.4 : 0.34
+    const radius = getKnowledgeNodeRadius(node)
     const screenRadius = (radius / Math.max(1, camera.position.distanceTo(world))) * projectionScale
     const hitRadius = Math.max(24, screenRadius + 18)
     const distance = Math.hypot(screenPoint.x - sx, screenPoint.y - sy)
@@ -801,38 +794,6 @@ const getRelatedIds = (data: KnowledgeData, selectedId?: string) => {
   return related
 }
 
-const makeLayout = (data: KnowledgeData) => {
-  const positions = new Map<string, THREE.Vector3>()
-  const grouped = new Map<string, KnowledgeNode[]>()
-  data.nodes.forEach((node) => {
-    const group = node.category ?? '核心群集'
-    grouped.set(group, [...(grouped.get(group) ?? []), node])
-  })
-  data.nodes.forEach((node, index) => {
-    if (node.id === SUMMON_NODE_ID) {
-      positions.set(node.id, new THREE.Vector3(0, -6.4, 6.5))
-      return
-    }
-    if (node.tags?.includes('cluster')) {
-      const angle = index * 1.35
-      positions.set(node.id, new THREE.Vector3(Math.cos(angle) * 5, Math.sin(angle) * 2.2, Math.sin(angle) * 5))
-      return
-    }
-    const group = node.category ?? '核心群集'
-    const siblings = grouped.get(group) ?? []
-    const siblingIndex = siblings.findIndex((item) => item.id === node.id)
-    const center = clusterPositions[group] ?? new THREE.Vector3()
-    const angle = (siblingIndex / Math.max(1, siblings.length)) * Math.PI * 2
-    const radius = 2.4 + (siblingIndex % 3) * 1.25
-    positions.set(node.id, new THREE.Vector3(
-      center.x + Math.cos(angle) * radius,
-      center.y + Math.sin(angle * 1.7) * 1.6,
-      center.z + Math.sin(angle) * radius,
-    ))
-  })
-  return positions
-}
-
 export default function KnowledgeGraph3D({
   data,
   selectedId,
@@ -991,7 +952,7 @@ export default function KnowledgeGraph3D({
   const nebulaThemeRef = useRef(nebulaTheme)
   const cometsRef = useRef<THREE.Object3D[]>([])
   const nextCometAtRef = useRef(0)
-  const layout = useMemo(() => makeLayout(data), [data])
+  const layout = useMemo(() => createKnowledgeLayout(data.nodes).positions, [data.nodes])
   const softDiscTexture = useMemo(() => createSoftDiscTexture(), [])
   const selectedCoronaTexture = useMemo(() => createSelectedCoronaTexture(), [])
   const selectedStarburstTexture = useMemo(() => createSelectedStarburstTexture(), [])
@@ -2808,7 +2769,7 @@ export default function KnowledgeGraph3D({
       const isCluster = isClusterNode(node)
       const isSummonNode = node.id === SUMMON_NODE_ID
       const hasContent = isContentNode(node)
-      const nodeRadius = isSummonNode ? 0.52 : isCluster ? 0.68 : hasContent ? 0.4 : 0.34
+      const nodeRadius = getKnowledgeNodeRadius(node)
       const nodeColor = isSummonNode ? summonNodeColors.core : typeColors[node.type]
       const geometry = new THREE.SphereGeometry(nodeRadius, isCluster || hasContent ? 48 : 36, isCluster || hasContent ? 32 : 24)
       const material = new THREE.MeshStandardMaterial({
@@ -3548,7 +3509,7 @@ export default function KnowledgeGraph3D({
       const active = id === selectedId || id === hoveredId || id === focusId
       mat.opacity = 1
       mat.emissiveIntensity = active ? 1.55 : related.has(id) ? (hasContent ? 0.72 : 0.56) : selectedId ? 0.05 : (hasContent ? 0.5 : isClusterNode(node) ? 0.68 : 0.28)
-      const baseVisualScale = active ? 1.62 : related.has(id) ? (hasContent ? 1.25 : 1.16) : 1
+      const baseVisualScale = active ? MAX_NODE_VISUAL_SCALE : related.has(id) ? (hasContent ? 1.25 : 1.16) : 1
       mesh.userData.baseVisualScale = baseVisualScale
       mesh.scale.setScalar(baseVisualScale)
     })
@@ -3573,7 +3534,7 @@ export default function KnowledgeGraph3D({
     const world = new THREE.Vector3()
     mesh.getWorldPosition(world)
     const node = mesh.userData.node as KnowledgeNode
-    const nodeRadius = node.id === SUMMON_NODE_ID ? 0.52 : isClusterNode(node) ? 0.68 : isContentNode(node) ? 0.4 : 0.34
+    const nodeRadius = getKnowledgeNodeRadius(node)
     const focusDistance = THREE.MathUtils.clamp(6.25 + (nodeRadius - 0.4) * 2.2, 6.1, 6.9)
     const focusDirection = camera.position.clone().sub(world)
     if (focusDirection.lengthSq() < 0.000001) focusDirection.set(0, 0.12, 1)
