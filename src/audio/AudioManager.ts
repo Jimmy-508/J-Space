@@ -13,7 +13,7 @@ export class AudioManager {
   private musicAudio?: HTMLAudioElement
   private musicObjectUrl?: string
   private decodePromises: Promise<void>[] = []
-  private sfxVolume = 0.58
+  private sfxVolume = 0
   private musicVolume = 0
 
   init(selectSoundUrl: string, effectUrls: Record<string, string> = {}) {

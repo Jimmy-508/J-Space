@@ -87,7 +87,7 @@ type AppSettings = {
 
 const defaultSettings = (): AppSettings => ({
   musicVolume: 0,
-  sfxVolume: 80,
+  sfxVolume: 0,
   selectedNebulaPreset: DEFAULT_NEBULA_PRESET,
   customNebulaColors: {
     primary: DEFAULT_CUSTOM_NEBULA.primary,
@@ -135,8 +135,8 @@ const loadSettings = (): AppSettings => {
       ? parsed.selectedNebulaPreset
       : DEFAULT_NEBULA_PRESET
     return {
-      musicVolume: parsed.musicVolume ?? 0,
-      sfxVolume: parsed.sfxVolume ?? 80,
+      musicVolume: typeof parsed.musicVolume === 'number' && Number.isFinite(parsed.musicVolume) ? clamp(parsed.musicVolume, 0, 100) : defaults.musicVolume,
+      sfxVolume: typeof parsed.sfxVolume === 'number' && Number.isFinite(parsed.sfxVolume) ? clamp(parsed.sfxVolume, 0, 100) : defaults.sfxVolume,
       backgroundMusicName: parsed.backgroundMusicName,
       hasBackgroundMusic: parsed.hasBackgroundMusic ?? !!parsed.backgroundMusicName,
       musicVolumeTouched: parsed.musicVolumeTouched ?? false,
