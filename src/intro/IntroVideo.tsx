@@ -50,6 +50,7 @@ export default function IntroVideo() {
   const [muted, setMuted] = useState(true)
   const videoRef = useRef<HTMLVideoElement>(null)
   const finishingRef = useRef(false)
+  const stallTimerRef = useRef<number | null>(null)
 
   const finish = useCallback(() => {
     if (finishingRef.current) return
@@ -64,6 +65,38 @@ export default function IntroVideo() {
       videoRef.current.muted = muted
     }
   }, [muted, src])
+
+  // Mark seen as soon as the intro starts, so a mid-intro refresh does not
+  // replay it (spec: once per session, refresh included). Also bail into the
+  // site instead of sitting on a black overlay when autoplay is blocked
+  // (e.g. iOS Low Power Mode) or the stream never gets going on slow Wi-Fi
+  // that the slow-network check cannot see (iOS has no navigator.connection).
+  useEffect(() => {
+    if (!src) return
+    markSeen()
+    const video = videoRef.current
+    if (!video) return
+    video.play().catch(() => finish())
+    const startTimer = window.setTimeout(() => {
+      if (video.currentTime < 0.1) finish()
+    }, 8000)
+    return () => {
+      window.clearTimeout(startTimer)
+      if (stallTimerRef.current !== null) window.clearTimeout(stallTimerRef.current)
+    }
+  }, [src, finish])
+
+  const handleWaiting = useCallback(() => {
+    if (stallTimerRef.current !== null) window.clearTimeout(stallTimerRef.current)
+    stallTimerRef.current = window.setTimeout(finish, 12000)
+  }, [finish])
+
+  const handlePlaying = useCallback(() => {
+    if (stallTimerRef.current !== null) {
+      window.clearTimeout(stallTimerRef.current)
+      stallTimerRef.current = null
+    }
+  }, [])
 
   if (!src || gone) return null
 
@@ -83,6 +116,8 @@ export default function IntroVideo() {
         preload="auto"
         onEnded={finish}
         onError={finish}
+        onWaiting={handleWaiting}
+        onPlaying={handlePlaying}
       />
       <button
         type="button"
