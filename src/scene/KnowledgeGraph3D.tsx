@@ -752,54 +752,257 @@ const createStarFlareTexture = () => {
   return new THREE.CanvasTexture(canvas)
 }
 
+// Planet surface + matching bump map for one summon palette. Both canvases
+// are painted in the same seeded pass, so every crater and continent in the
+// color map has its relief in the bump map. The surface is deliberately
+// matte and terrain-rich (continents, crater fields, cloud wisps) - the old
+// smooth gradient + currents read as a glass marble under the old material.
 const createSummonCelestialTexture = (palette: (typeof summonStarPalettes)[number], seed: number) => {
+  const width = 1024
+  const height = 512
+  const S = width / 512
   const canvas = document.createElement('canvas')
-  canvas.width = 512
-  canvas.height = 256
+  canvas.width = width
+  canvas.height = height
+  const bumpCanvas = document.createElement('canvas')
+  bumpCanvas.width = width
+  bumpCanvas.height = height
   const ctx = canvas.getContext('2d')
-  if (!ctx) return new THREE.CanvasTexture(canvas)
+  const bumpCtx = bumpCanvas.getContext('2d')
+  if (!ctx || !bumpCtx) {
+    const fallback = new THREE.CanvasTexture(canvas)
+    return { map: fallback, bumpMap: fallback }
+  }
+  let rngState = Math.floor(seed * 1e9) >>> 0
+  const rand = () => {
+    rngState = (rngState + 0x6d2b79f5) >>> 0
+    let t = rngState
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
   const core = new THREE.Color(palette.core)
   const glow = new THREE.Color(palette.glow)
   const halo = new THREE.Color(palette.halo)
   const toRgba = (color: THREE.Color, alpha: number) => `rgba(${Math.round(color.r * 255)}, ${Math.round(color.g * 255)}, ${Math.round(color.b * 255)}, ${alpha})`
-  const body = ctx.createLinearGradient(0, 0, 0, 256)
+  const body = ctx.createLinearGradient(0, 0, 0, height)
   body.addColorStop(0, toRgba(core.clone().multiplyScalar(0.22), 1))
   body.addColorStop(0.2, toRgba(core.clone().multiplyScalar(0.62), 1))
   body.addColorStop(0.49, toRgba(core.clone().lerp(glow, 0.24), 1))
   body.addColorStop(0.78, toRgba(core.clone().multiplyScalar(0.48), 1))
   body.addColorStop(1, toRgba(core.clone().multiplyScalar(0.16), 1))
   ctx.fillStyle = body
-  ctx.fillRect(0, 0, 512, 256)
+  ctx.fillRect(0, 0, width, height)
+  bumpCtx.fillStyle = 'rgb(128, 128, 128)'
+  bumpCtx.fillRect(0, 0, width, height)
 
-  // A few broad atmospheric currents give a single smooth planet surface its depth.
-  const phase = seed * Math.PI * 2
-  ctx.globalCompositeOperation = 'screen'
-  ctx.lineCap = 'round'
-  for (let index = 0; index < 5; index += 1) {
-    const y = 37 + index * 43 + Math.sin(phase + index * 1.73) * 13
+  const blob = (
+    target: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    radius: number,
+    style: string,
+  ) => {
+    const gradient = target.createRadialGradient(x, y, 0, x, y, radius)
+    gradient.addColorStop(0, style)
+    gradient.addColorStop(1, 'rgba(0, 0, 0, 0)')
+    target.fillStyle = gradient
+    target.fillRect(x - radius, y - radius, radius * 2, radius * 2)
+  }
+
+  // Continents / terrain masses: soft mottling in both maps.
+  for (let index = 0; index < 34; index += 1) {
+    const x = rand() * width
+    const y = height * 0.14 + rand() * height * 0.72
+    const radius = (16 + rand() * 74) * S
+    const lighten = rand() > 0.44
+    const tint = lighten ? glow.clone().lerp(halo, 0.35) : core.clone().multiplyScalar(0.5)
+    blob(ctx, x, y, radius, toRgba(tint, 0.1 + rand() * 0.16))
+    const shade = lighten ? 178 + Math.floor(rand() * 56) : 46 + Math.floor(rand() * 40)
+    blob(bumpCtx, x, y, radius, `rgba(${shade}, ${shade}, ${shade}, ${0.22 + rand() * 0.24})`)
+    if (x < radius) {
+      blob(ctx, x + width, y, radius, toRgba(tint, 0.08))
+      blob(bumpCtx, x + width, y, radius, `rgba(${shade}, ${shade}, ${shade}, 0.2)`)
+    }
+    if (x > width - radius) {
+      blob(ctx, x - width, y, radius, toRgba(tint, 0.08))
+      blob(bumpCtx, x - width, y, radius, `rgba(${shade}, ${shade}, ${shade}, 0.2)`)
+    }
+  }
+
+  // Landmass clusters: overlapping blobs form defined continents with
+  // readable coastlines at on-screen sizes.
+  for (let cluster = 0; cluster < 7; cluster += 1) {
+    const cx = rand() * width
+    const cy = height * 0.16 + rand() * height * 0.68
+    const lighten = rand() > 0.4
+    const tint = lighten ? glow.clone().lerp(halo, 0.3) : core.clone().multiplyScalar(0.42)
+    const shade = lighten ? 196 : 34
+    const blobs = 6 + Math.floor(rand() * 5)
+    for (let index = 0; index < blobs; index += 1) {
+      const x = cx + (rand() - 0.5) * 150 * S
+      const y = cy + (rand() - 0.5) * 64 * S
+      const radius = (14 + rand() * 32) * S
+      blob(ctx, x, y, radius, toRgba(tint, 0.16 + rand() * 0.15))
+      blob(bumpCtx, x, y, radius, `rgba(${shade}, ${shade}, ${shade}, ${0.3 + rand() * 0.22})`)
+    }
+  }
+
+  // Large crater basins: the signature relief of a rocky world.
+  for (let index = 0; index < 15; index += 1) {
+    const x = rand() * width
+    const y = height * 0.1 + rand() * height * 0.8
+    const radius = (9 + rand() * 17) * S
     ctx.beginPath()
-    ctx.moveTo(-28, y)
-    ctx.bezierCurveTo(112, y - 12 - index * 1.5, 342, y + 15 + index * 1.4, 540, y - 5)
-    ctx.strokeStyle = toRgba(index % 2 === 0 ? halo : glow, index === 2 ? 0.16 : 0.08)
-    ctx.lineWidth = index === 2 ? 7 : 3.5
+    ctx.arc(x, y, radius, 0, Math.PI * 2)
+    ctx.fillStyle = `rgba(0, 0, 0, ${0.2 + rand() * 0.14})`
+    ctx.fill()
+    ctx.beginPath()
+    ctx.arc(x, y, radius, 0, Math.PI * 2)
+    ctx.strokeStyle = toRgba(halo, 0.16 + rand() * 0.14)
+    ctx.lineWidth = Math.max(1, radius * 0.16)
     ctx.stroke()
+    ctx.beginPath()
+    ctx.arc(x, y, radius * 0.94, Math.PI * 0.85, Math.PI * 1.75)
+    ctx.strokeStyle = toRgba(halo, 0.2 + rand() * 0.16)
+    ctx.lineWidth = Math.max(1, radius * 0.2)
+    ctx.stroke()
+    const bowl = bumpCtx.createRadialGradient(x, y, 0, x, y, radius)
+    bowl.addColorStop(0, 'rgba(10, 10, 10, 0.8)')
+    bowl.addColorStop(0.72, 'rgba(70, 70, 70, 0.4)')
+    bowl.addColorStop(0.9, 'rgba(250, 250, 250, 0.75)')
+    bowl.addColorStop(1, 'rgba(0, 0, 0, 0)')
+    bumpCtx.fillStyle = bowl
+    bumpCtx.fillRect(x - radius, y - radius, radius * 2, radius * 2)
+  }
+
+  // Crater field: dark bowl + bright rim in color, inverted relief in bump.
+  for (let index = 0; index < 150; index += 1) {
+    const x = rand() * width
+    const y = height * 0.08 + rand() * height * 0.84
+    const radius = (1.4 + rand() * rand() * 6.2) * S
+    ctx.beginPath()
+    ctx.arc(x, y, radius, 0, Math.PI * 2)
+    ctx.fillStyle = `rgba(0, 0, 0, ${0.16 + rand() * 0.16})`
+    ctx.fill()
+    ctx.beginPath()
+    ctx.arc(x, y, radius, Math.PI * 0.9, Math.PI * 1.7)
+    ctx.strokeStyle = toRgba(halo, 0.14 + rand() * 0.14)
+    ctx.lineWidth = Math.max(0.6, radius * 0.28)
+    ctx.stroke()
+    const bowl = bumpCtx.createRadialGradient(x, y, 0, x, y, radius)
+    bowl.addColorStop(0, 'rgba(16, 16, 16, 0.7)')
+    bowl.addColorStop(0.78, 'rgba(96, 96, 96, 0.3)')
+    bowl.addColorStop(0.92, 'rgba(245, 245, 245, 0.62)')
+    bowl.addColorStop(1, 'rgba(0, 0, 0, 0)')
+    bumpCtx.fillStyle = bowl
+    bumpCtx.fillRect(x - radius, y - radius, radius * 2, radius * 2)
+  }
+
+  // Rocky micro-grain: thousands of tiny light/dark specks break up the
+  // remaining smoothness on both maps.
+  for (let index = 0; index < 2600; index += 1) {
+    const x = rand() * width
+    const y = rand() * height
+    const radius = (0.5 + rand() * 1.3) * S
+    const light = rand() > 0.5
+    ctx.beginPath()
+    ctx.arc(x, y, radius, 0, Math.PI * 2)
+    ctx.fillStyle = light ? toRgba(halo, 0.05 + rand() * 0.06) : `rgba(0, 0, 0, ${0.05 + rand() * 0.07})`
+    ctx.fill()
+    const shade = light ? 205 : 52
+    bumpCtx.beginPath()
+    bumpCtx.arc(x, y, radius, 0, Math.PI * 2)
+    bumpCtx.fillStyle = `rgba(${shade}, ${shade}, ${shade}, ${0.25 + rand() * 0.3})`
+    bumpCtx.fill()
+  }
+
+  // Cloud wisps: thin stretched veils, almost no relief.
+  ctx.globalCompositeOperation = 'screen'
+  for (let index = 0; index < 15; index += 1) {
+    const x = rand() * width
+    const y = height * 0.12 + rand() * height * 0.76
+    const length = (40 + rand() * 130) * S
+    const gradient = ctx.createRadialGradient(x, y, 0, x, y, length)
+    gradient.addColorStop(0, toRgba(halo, 0.05 + rand() * 0.06))
+    gradient.addColorStop(1, 'rgba(0, 0, 0, 0)')
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.scale(1, 0.16 + rand() * 0.1)
+    ctx.translate(-x, -y)
+    ctx.fillStyle = gradient
+    ctx.fillRect(x - length, y - length, length * 2, length * 2)
+    ctx.restore()
   }
   ctx.globalCompositeOperation = 'source-over'
 
-  const terminator = ctx.createLinearGradient(0, 0, 512, 0)
-  terminator.addColorStop(0, 'rgba(0, 0, 0, 0.42)')
-  terminator.addColorStop(0.2, 'rgba(0, 0, 0, 0.08)')
-  terminator.addColorStop(0.62, 'rgba(255, 255, 255, 0.05)')
-  terminator.addColorStop(1, 'rgba(0, 0, 0, 0.5)')
-  ctx.fillStyle = terminator
-  ctx.fillRect(0, 0, 512, 256)
-  const texture = new THREE.CanvasTexture(canvas)
-  texture.minFilter = THREE.LinearFilter
-  texture.magFilter = THREE.LinearFilter
-  texture.colorSpace = THREE.SRGBColorSpace
-  texture.wrapS = THREE.RepeatWrapping
-  return texture
+  // Polar caps: pale, slightly raised.
+  const capNorth = ctx.createLinearGradient(0, 0, 0, height * 0.16)
+  capNorth.addColorStop(0, toRgba(halo, 0.34))
+  capNorth.addColorStop(1, 'rgba(0, 0, 0, 0)')
+  ctx.fillStyle = capNorth
+  ctx.fillRect(0, 0, width, height * 0.16)
+  const capSouth = ctx.createLinearGradient(0, height, 0, height * 0.86)
+  capSouth.addColorStop(0, toRgba(halo, 0.3))
+  capSouth.addColorStop(1, 'rgba(0, 0, 0, 0)')
+  ctx.fillStyle = capSouth
+  ctx.fillRect(0, height * 0.84, width, height * 0.16)
+  const capBump = bumpCtx.createLinearGradient(0, 0, 0, height * 0.16)
+  capBump.addColorStop(0, 'rgba(210, 210, 210, 0.4)')
+  capBump.addColorStop(1, 'rgba(0, 0, 0, 0)')
+  bumpCtx.fillStyle = capBump
+  bumpCtx.fillRect(0, 0, width, height * 0.16)
+
+  const map = new THREE.CanvasTexture(canvas)
+  map.minFilter = THREE.LinearFilter
+  map.magFilter = THREE.LinearFilter
+  map.colorSpace = THREE.SRGBColorSpace
+  map.wrapS = THREE.RepeatWrapping
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas)
+  bumpMap.minFilter = THREE.LinearFilter
+  bumpMap.magFilter = THREE.LinearFilter
+  bumpMap.wrapS = THREE.RepeatWrapping
+  return { map, bumpMap }
 }
+
+// Thin atmosphere shell for a summon planet: a fresnel limb glow in the
+// palette's halo color, brightest at the silhouette edge, gone at the disc
+// centre. Uses the same alpha-preserving additive blending as the summon
+// black-hole glow materials (see the note at summonBlackHoleParams).
+const createSummonAtmosphereMaterial = (color: THREE.Color, strength: number) => new THREE.ShaderMaterial({
+  uniforms: {
+    uColor: { value: color },
+    uStrength: { value: strength },
+  },
+  vertexShader: `
+    varying vec3 vNormalV;
+    varying vec3 vViewDir;
+    void main() {
+      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      vNormalV = normalize(normalMatrix * normal);
+      vViewDir = normalize(-mv.xyz);
+      gl_Position = projectionMatrix * mv;
+    }
+  `,
+  fragmentShader: `
+    uniform vec3 uColor;
+    uniform float uStrength;
+    varying vec3 vNormalV;
+    varying vec3 vViewDir;
+    void main() {
+      float rim = pow(1.0 - abs(dot(normalize(vNormalV), normalize(vViewDir))), 3.1);
+      gl_FragColor = vec4(uColor * rim * uStrength, 1.0);
+    }
+  `,
+  transparent: true,
+  depthWrite: false,
+  blending: THREE.CustomBlending,
+  blendEquation: THREE.AddEquation,
+  blendSrc: THREE.OneFactor,
+  blendDst: THREE.OneFactor,
+  blendSrcAlpha: THREE.ZeroFactor,
+  blendDstAlpha: THREE.OneFactor,
+})
 
 const createSummonCelestialGeometry = (radius: number) => new THREE.SphereGeometry(radius, 64, 48)
 
@@ -3310,22 +3513,20 @@ export default function KnowledgeGraph3D({
       const haloColor = inactive ? 0xd8ceb3 : holding ? 0xffe9bc : armed ? 0xffd48a : palette.halo
       const surfaceTexture = summonCelestialTextures[paletteIndex]
       const coreEmissiveIntensity = inactive ? 0.22 : holding ? 0.88 : armed ? 1.18 : isSelected ? 0.96 : 0.52
-      const coreMaterial = new THREE.MeshPhysicalMaterial({
-        map: surfaceTexture,
+      // Matte planet, not a glass marble: no transmission / clearcoat /
+      // iridescence, high roughness, and relief from the seeded bump map.
+      // The day/night split is done in the shader patch below (crisper
+      // terminator, no more pow25 mirror highlight); the limb glow moved
+      // out into the atmosphere shell added after the core.
+      const coreMaterial = new THREE.MeshStandardMaterial({
+        map: surfaceTexture.map,
+        bumpMap: surfaceTexture.bumpMap,
+        bumpScale: 0.9,
         color: inactive ? coreColor : 0xffffff,
         emissive: glowColor,
         emissiveIntensity: coreEmissiveIntensity,
-        roughness: 0.12,
-        metalness: 0.02,
-        clearcoat: 1,
-        clearcoatRoughness: 0.055,
-        transmission: 0.23,
-        thickness: 0.82,
-        ior: 1.36,
-        attenuationColor: new THREE.Color(haloColor),
-        attenuationDistance: 1.45,
-        iridescence: 0.17,
-        iridescenceIOR: 1.3,
+        roughness: 0.94,
+        metalness: 0,
         transparent: false,
         opacity: 1,
       })
@@ -3334,19 +3535,21 @@ export default function KnowledgeGraph3D({
         shader.fragmentShader = shader.fragmentShader.replace(
           '#include <normal_fragment_maps>',
           `#include <normal_fragment_maps>
-          // This keeps the planet's day side, terminator, and glancing highlight readable in every camera angle.
+          // This keeps the planet's day side and terminator readable in every camera angle.
           float summonLight = dot(normalize(normal), normalize(vec3(-0.46, 0.58, 0.72)));
-          float summonDay = smoothstep(-0.62, 0.74, summonLight);
-          diffuseColor.rgb *= mix(vec3(0.26, 0.28, 0.35), vec3(1.1, 1.08, 1.04), summonDay);
-          float summonSpecular = pow(max(summonLight, 0.0), 25.0);
-          diffuseColor.rgb += vec3(${rimColor.r.toFixed(4)}, ${rimColor.g.toFixed(4)}, ${rimColor.b.toFixed(4)}) * summonSpecular * 0.38;`,
+          float summonDay = smoothstep(-0.5, 0.62, summonLight);
+          diffuseColor.rgb *= mix(vec3(0.2, 0.22, 0.3), vec3(1.12, 1.1, 1.05), summonDay);`,
         )
         shader.fragmentShader = shader.fragmentShader.replace(
           '#include <emissivemap_fragment>',
           `#include <emissivemap_fragment>
+          // The state emissive is modulated by the terrain albedo so the
+          // surface relief stays readable instead of being veiled by a
+          // flat glow (state colors and intensities themselves unchanged).
+          totalEmissiveRadiance *= 0.5 + 0.62 * dot(diffuseColor.rgb, vec3(0.3333));
           float summonRim = pow(1.0 - clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0), 4.15);
           float summonTranslucency = pow(1.0 - abs(summonLight), 2.4);
-          totalEmissiveRadiance += vec3(${rimColor.r.toFixed(4)}, ${rimColor.g.toFixed(4)}, ${rimColor.b.toFixed(4)}) * (summonRim * 0.36 + summonTranslucency * 0.045);`,
+          totalEmissiveRadiance += vec3(${rimColor.r.toFixed(4)}, ${rimColor.g.toFixed(4)}, ${rimColor.b.toFixed(4)}) * (summonRim * 0.13 + summonTranslucency * 0.04);`,
         )
       }
       const core = new THREE.Mesh(
@@ -3357,6 +3560,15 @@ export default function KnowledgeGraph3D({
       core.scale.setScalar(1)
       core.rotation.set(phase * 0.11, phase * 0.17, phase * 0.06)
       root.add(core)
+      const atmosphere = new THREE.Mesh(
+        new THREE.SphereGeometry(size * 1.055, 40, 28),
+        createSummonAtmosphereMaterial(
+          new THREE.Color(haloColor),
+          inactive ? 0.22 : holding ? 1.3 : armed ? 1.1 : isSelected ? 1 : 0.72,
+        ),
+      )
+      atmosphere.userData = { role: 'atmosphereShell' }
+      root.add(atmosphere)
       const aura = new THREE.Sprite(new THREE.SpriteMaterial({
         map: softDiscTexture,
         color: haloColor,
@@ -3370,21 +3582,6 @@ export default function KnowledgeGraph3D({
       aura.userData = { role: 'celestialAura', baseScale: auraScale, baseOpacity: inactive ? 0.1 : holding ? 0.46 : armed ? 0.38 : 0.24 }
       root.add(aura)
       if (isSelected) {
-        const glassRim = new THREE.Mesh(
-          new THREE.SphereGeometry(size * 1.06, 24, 16),
-          new THREE.MeshBasicMaterial({
-            color: haloColor,
-            opacity: 0.22,
-            transparent: true,
-            blending: THREE.AdditiveBlending,
-            side: THREE.BackSide,
-            depthTest: false,
-            depthWrite: false,
-          }),
-        )
-        glassRim.userData = { role: 'summonSelectedRim', baseOpacity: 0.22 }
-        root.add(glassRim)
-
         const energyCorona = new THREE.Sprite(new THREE.SpriteMaterial({
           map: selectedCoronaTexture,
           color: haloColor,
@@ -3707,9 +3904,7 @@ export default function KnowledgeGraph3D({
           ? 20
           : child.userData.role === 'resolvedLabel'
             ? 32
-            : child.userData.role === 'summonSelectedRim'
-              ? 31
-              : child.userData.role === 'summonSelectedCorona'
+            : child.userData.role === 'summonSelectedCorona'
                 ? 32
                 : child.userData.role === 'summonSelectedStarburst'
                   ? 33
