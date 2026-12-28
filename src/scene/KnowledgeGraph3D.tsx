@@ -732,6 +732,39 @@ const createNodeLabelTexture = (title: string) => {
   return texture
 }
 
+// Summon result numerals get their own painter: they reuse the node
+// label's canvas and stroke/shadow recipe, but the digits are fitted to
+// the canvas like a title is. The shared label painter sets a 34px font
+// for every string, so a 1-2 digit number filled barely a sixth of the
+// sprite and read far smaller than a node title at the same sprite
+// scale - the resting number now spans the canvas the way a title does.
+const createSummonNumeralTexture = (text: string) => {
+  const canvas = document.createElement('canvas')
+  canvas.width = 256
+  canvas.height = 128
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return new THREE.CanvasTexture(canvas)
+  ctx.clearRect(0, 0, canvas.width, canvas.height)
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  let fontSize = 106
+  ctx.font = `800 ${fontSize}px "Noto Sans TC", "Microsoft JhengHei", sans-serif`
+  while (ctx.measureText(text).width > 152 && fontSize > 42) {
+    fontSize -= 4
+    ctx.font = `800 ${fontSize}px "Noto Sans TC", "Microsoft JhengHei", sans-serif`
+  }
+  ctx.lineWidth = 6
+  ctx.strokeStyle = 'rgba(3, 8, 19, 0.78)'
+  ctx.fillStyle = 'rgba(242, 248, 255, 1)'
+  ctx.shadowColor = 'rgba(2, 6, 16, 0.55)'
+  ctx.shadowBlur = 6
+  ctx.strokeText(text, 128, 66)
+  ctx.fillText(text, 128, 66)
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.minFilter = THREE.LinearFilter
+  return texture
+}
+
 const createStarFlareTexture = () => {
   const canvas = document.createElement('canvas')
   canvas.width = 160
@@ -759,6 +792,40 @@ const createStarFlareTexture = () => {
   return new THREE.CanvasTexture(canvas)
 }
 
+// Derive a roughness map from a finished bump canvas: raised relief
+// (bright in the bump map) reads rougher, carved / smooth areas read
+// smoother. This is what breaks the uniform "printed plastic" response -
+// the specular highlight now follows the terrain instead of sitting on
+// the whole disc at one roughness. One extra canvas pass per surface at
+// build time; no extra render pass at runtime.
+const deriveRoughnessMap = (bumpCanvas: HTMLCanvasElement, base: number, amp: number) => {
+  const width = bumpCanvas.width
+  const height = bumpCanvas.height
+  const roughCanvas = document.createElement('canvas')
+  roughCanvas.width = width
+  roughCanvas.height = height
+  const roughCtx = roughCanvas.getContext('2d')
+  const bumpCtx = bumpCanvas.getContext('2d')
+  if (!roughCtx || !bumpCtx) return new THREE.CanvasTexture(roughCanvas)
+  roughCtx.drawImage(bumpCanvas, 0, 0)
+  const image = roughCtx.getImageData(0, 0, width, height)
+  const data = image.data
+  for (let index = 0; index < data.length; index += 4) {
+    const luma = data[index]
+    const value = Math.max(36, Math.min(255, Math.round(base + ((luma - 128) / 128) * amp)))
+    data[index] = value
+    data[index + 1] = value
+    data[index + 2] = value
+    data[index + 3] = 255
+  }
+  roughCtx.putImageData(image, 0, 0)
+  const texture = new THREE.CanvasTexture(roughCanvas)
+  texture.minFilter = THREE.LinearFilter
+  texture.magFilter = THREE.LinearFilter
+  texture.wrapS = THREE.RepeatWrapping
+  return texture
+}
+
 // Seeded celestial surface painter shared by the summon planets and the
 // main-graph node bodies. Every body gets a color map + matching bump map
 // from the same seeded pass. Kinds: 'planet' (rocky world with continents,
@@ -781,7 +848,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
   const bumpCtx = bumpCanvas.getContext('2d')
   if (!ctx || !bumpCtx) {
     const fallback = new THREE.CanvasTexture(canvas)
-    return { map: fallback, bumpMap: fallback }
+    return { map: fallback, bumpMap: fallback, roughnessMap: fallback }
   }
   let rngState = Math.floor(seed * 1e9) >>> 0
   const rand = () => {
@@ -1159,7 +1226,21 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
   bumpMap.minFilter = THREE.LinearFilter
   bumpMap.magFilter = THREE.LinearFilter
   bumpMap.wrapS = THREE.RepeatWrapping
-  return { map, bumpMap }
+  // Per-kind roughness character (the material's scalar roughness stays
+  // as the overall multiplier): ice keeps genuinely smooth plates with
+  // rough carved cracks, rock stays near-matte with smoother basin
+  // floors, gas bands shimmer between satin and matte.
+  const roughnessProfile = kind === 'ice'
+    ? { base: 148, amp: 74 }
+    : kind === 'gas'
+      ? { base: 206, amp: 50 }
+      : kind === 'moon'
+        ? { base: 243, amp: 38 }
+        : kind === 'star'
+          ? { base: 226, amp: 36 }
+          : { base: 233, amp: 58 }
+  const roughnessMap = deriveRoughnessMap(bumpCanvas, roughnessProfile.base, roughnessProfile.amp)
+  return { map, bumpMap, roughnessMap }
 }
 
 const createSummonCelestialTexture = (palette: CelestialPalette, seed: number) => {
@@ -1175,7 +1256,7 @@ const createSummonCelestialTexture = (palette: CelestialPalette, seed: number) =
 // painter (dense gold convection granulation, bright faculae patches, dark
 // lanes, a few near-white active knots) that no other node shares. Built
 // once and cached for the app's lifetime - there is only ever one of it.
-let summonNodeSurfaceCache: { map: THREE.Texture; bumpMap: THREE.Texture } | null = null
+let summonNodeSurfaceCache: { map: THREE.Texture; bumpMap: THREE.Texture; roughnessMap: THREE.Texture } | null = null
 const getSummonNodeSurface = () => {
   if (summonNodeSurfaceCache) return summonNodeSurfaceCache
   const width = 1024
@@ -1191,7 +1272,7 @@ const getSummonNodeSurface = () => {
   const bumpCtx = bumpCanvas.getContext('2d')
   if (!ctx || !bumpCtx) {
     const fallback = new THREE.CanvasTexture(canvas)
-    summonNodeSurfaceCache = { map: fallback, bumpMap: fallback }
+    summonNodeSurfaceCache = { map: fallback, bumpMap: fallback, roughnessMap: fallback }
     return summonNodeSurfaceCache
   }
   let rngState = 0x9e3779b9
@@ -1275,7 +1356,8 @@ const getSummonNodeSurface = () => {
   bumpMap.minFilter = THREE.LinearMipmapLinearFilter
   bumpMap.magFilter = THREE.LinearFilter
   bumpMap.wrapS = THREE.RepeatWrapping
-  summonNodeSurfaceCache = { map, bumpMap }
+  const roughnessMap = deriveRoughnessMap(bumpCanvas, 230, 34)
+  summonNodeSurfaceCache = { map, bumpMap, roughnessMap }
   return summonNodeSurfaceCache
 }
 
@@ -1838,7 +1920,7 @@ export default function KnowledgeGraph3D({
   // rebuilds (the node effect rebuilds on every selection change, and
   // re-painting 28-100 canvases per click would jank). Cost per node is
   // bounded: two 512x256 canvases.
-  const nodeSurfaceCacheRef = useRef(new Map<string, { map: THREE.Texture; bumpMap: THREE.Texture }>())
+  const nodeSurfaceCacheRef = useRef(new Map<string, { map: THREE.Texture; bumpMap: THREE.Texture; roughnessMap: THREE.Texture }>())
   const getNodeCelestialSurface = (node: KnowledgeNode, kind: CelestialKind) => {
     const key = `${node.id}:${node.type}`
     const cached = nodeSurfaceCacheRef.current.get(key)
@@ -2085,8 +2167,17 @@ export default function KnowledgeGraph3D({
     }
     mount.appendChild(renderer.domElement)
     syncRendererSize()
-    scene.add(new THREE.AmbientLight(0x9fb8ff, 0.72))
-    const light = new THREE.PointLight(0xcddcff, 1.7, 90)
+    // Lighting rebalance (material pass): with three r155+ physical
+    // lights, a decay-2 point light at scene distance contributed
+    // almost nothing, so bodies were lit by flat ambient + emissive
+    // alone - the "printed sticker" look. The key light now has no
+    // distance falloff (decay 0), so it behaves like a directional sun
+    // from the upper right: bump relief and roughness variation finally
+    // shade, and every sphere gets a real day/night terminator.
+    // Ambient drops so the terminator keeps its contrast; the lost
+    // base brightness is returned through higher emissive floors.
+    scene.add(new THREE.AmbientLight(0x9fb8ff, 0.5))
+    const light = new THREE.PointLight(0xcddcff, 1.3, 0, 0)
     light.position.set(8, 10, 18)
     scene.add(light)
     const pointScale = mount.clientWidth < 760 ? 1.35 : 1.08
@@ -2218,8 +2309,8 @@ export default function KnowledgeGraph3D({
     summonScene.fog = scene.fog
     const summonGroup = new THREE.Group()
     summonGroup.visible = false
-    summonScene.add(new THREE.AmbientLight(0x9fb8ff, 0.72))
-    const summonLight = new THREE.PointLight(0xcddcff, 1.7, 90)
+    summonScene.add(new THREE.AmbientLight(0x9fb8ff, 0.5))
+    const summonLight = new THREE.PointLight(0xcddcff, 1.3, 0, 0)
     summonLight.position.set(8, 10, 18)
     summonScene.add(summonLight)
     summonScene.add(summonGroup)
@@ -3157,25 +3248,28 @@ export default function KnowledgeGraph3D({
           const material = label.material as THREE.SpriteMaterial
           const depth = THREE.MathUtils.clamp((distance - 10) / 54, 0, 1)
           const depthScale = THREE.MathUtils.lerp(1.04, 0.88, depth)
-          const depthOrder = Math.round(THREE.MathUtils.lerp(21, 18, depth))
+          const depthOrder = Math.round(THREE.MathUtils.lerp(45, 42, depth))
           const priorityBoost = selected ? 1.2 : hovered || focused ? 1.14 : 1
           const clusterBoost = priority ? 1 : label.userData.isCluster ? 1.08 : 1
 
-          // Labels are FULLY opaque and sit above every light layer of
-          // their own node (atmosphere shell, corona, halos and glows
-          // all live at renderOrder 0; the body's sheen is inside the
-          // opaque pass and can never be separated by ordering). The
-          // old distance/priority opacity fade (0.42-0.94) let the
+          // Labels are FULLY opaque and sit above every transparent
+          // layer of their own node: renderOrder 42-48 tops everything
+          // else in the scene's transparent pass (atmosphere shells,
+          // orbit rings and their satellite dots, coronas, auras, the
+          // dwell feedback at 30), and the anchor moved out to 1.12R -
+          // beyond the 1.06R atmosphere shell - so a ring's front arc
+          // or the shell's rim can no longer slice across the glyphs.
+          // The old distance/priority opacity fade (0.42-0.94) let the
           // bright body shine through the glyphs and wash the text
-          // out - the brighter the body, the worse the wash. Priority
-          // is now expressed by scale only. depthTest stays on, so a
-          // nearer node's opaque body still occludes this label.
+          // out; priority is expressed by scale only. depthTest stays
+          // on, so a nearer node's opaque body still occludes this
+          // label (cross-node occlusion is depth, not order).
           material.opacity = 1
-          label.renderOrder = priority ? 24 : depthOrder
+          label.renderOrder = priority ? 48 : depthOrder
           labelCameraDirection.copy(camera.position).sub(labelWorld).normalize().applyQuaternion(labelParentInverseQuaternion)
           label.position.copy(nodeMesh.position).addScaledVector(
             labelCameraDirection,
-            (label.userData.nodeRadius ?? 0.36) * nodeMesh.scale.x + 0.035,
+            (label.userData.nodeRadius ?? 0.36) * 1.12 * nodeMesh.scale.x + 0.02,
           )
           label.scale.set(
             (label.userData.baseWidth ?? 1) * depthScale * clusterBoost * priorityBoost,
@@ -3394,11 +3488,11 @@ export default function KnowledgeGraph3D({
                 object.parent.getWorldQuaternion(summonLabelParentInverseQuaternion).invert()
                 summonLabelDirection.applyQuaternion(summonLabelParentInverseQuaternion)
               }
-              child.position.copy(summonLabelDirection).multiplyScalar(starSize + 0.035)
+              child.position.copy(summonLabelDirection).multiplyScalar(starSize * 1.12 + 0.02)
               const labelDepth = THREE.MathUtils.clamp((camera.position.distanceTo(summonLabelWorld) - 10) / 54, 0, 1)
               const labelDepthScale = THREE.MathUtils.lerp(1.04, 0.88, labelDepth)
               child.scale.set((child.userData.baseWidth ?? 0.92) * labelDepthScale, (child.userData.baseHeight ?? 0.46) * labelDepthScale, 1)
-              material.opacity = 0.76 * intro
+              material.opacity = intro
             } else if (child.userData.role === 'holdingParticle') {
               child.position.multiplyScalar(0.985)
               material.opacity = 0.26 + Math.sin(time * 14 + phase) * 0.08
@@ -3785,39 +3879,45 @@ export default function KnowledgeGraph3D({
       const summonSurface = isSummonNode ? getSummonNodeSurface() : undefined
       const materialParams: THREE.MeshStandardMaterialParameters = isSummonNode
         ? {
-            color: 0xffffff, map: summonSurface?.map, bumpMap: summonSurface?.bumpMap, bumpScale: 0.3,
-            emissive: summonNodeColors.core, emissiveMap: summonSurface?.map, emissiveIntensity: 0.62,
+            color: 0xffffff, map: summonSurface?.map, bumpMap: summonSurface?.bumpMap, bumpScale: 0.45,
+            roughnessMap: summonSurface?.roughnessMap,
+            emissive: summonNodeColors.core, emissiveMap: summonSurface?.map, emissiveIntensity: 0.72,
             roughness: 0.95, metalness: 0,
           }
         : celestialKind === 'star'
         ? {
-            color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.3,
-            emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: isCluster ? 0.85 : 0.5,
+            color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.45,
+            roughnessMap: surface?.roughnessMap,
+            emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: isCluster ? 0.9 : 0.62,
             roughness: 1, metalness: 0,
           }
         : celestialKind === 'planet'
           ? {
-              color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.75,
-              emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.3, roughness: 0.95, metalness: 0,
+              color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.95,
+              roughnessMap: surface?.roughnessMap,
+              emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.42, roughness: 0.95, metalness: 0,
             }
           : celestialKind === 'moon'
             ? {
-                color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.95,
-                emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.24, roughness: 1, metalness: 0,
+                color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 1.1,
+                roughnessMap: surface?.roughnessMap,
+                emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.34, roughness: 1, metalness: 0,
               }
             : celestialKind === 'gas'
               ? {
-                  color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.35,
-                  emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.3, roughness: 0.85, metalness: 0,
+                  color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.5,
+                  roughnessMap: surface?.roughnessMap,
+                  emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.42, roughness: 0.85, metalness: 0,
                 }
               : celestialKind === 'ice'
                 ? {
-                    color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.5,
-                    emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.34, roughness: 0.55, metalness: 0,
+                    color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.65,
+                    roughnessMap: surface?.roughnessMap,
+                    emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.44, roughness: 0.55, metalness: 0,
                   }
                 : {
                     color: nodeColor, emissive: nodeColor,
-                    emissiveIntensity: isCluster ? 0.68 : hasContent ? 0.42 : 0.26,
+                    emissiveIntensity: isCluster ? 0.72 : hasContent ? 0.52 : 0.36,
                     roughness: hasContent ? 0.38 : 0.5,
                   }
       const material = new THREE.MeshStandardMaterial({
@@ -3833,7 +3933,7 @@ export default function KnowledgeGraph3D({
       // occlusion (opaque pass + depth), not from a near-1 alpha. Only
       // the light layers around the body (atmosphere, corona, halos)
       // stay transparent.
-      const reflectionStrength = isSummonNode ? 0.1 : celestialKind === 'star' ? 0.1 : celestialKind === 'ice' ? 0.3 : celestialKind ? 0.16 : 0.36
+      const reflectionStrength = isSummonNode ? 0.07 : celestialKind === 'star' ? 0.06 : celestialKind === 'ice' ? 0.17 : celestialKind ? 0.1 : 0.2
       const nodeReflectionTime = { value: 0 }
       material.userData.nodeReflectionTime = nodeReflectionTime
       material.onBeforeCompile = (shader) => {
@@ -3848,22 +3948,29 @@ export default function KnowledgeGraph3D({
             vec3 nodeViewDirection = normalize( geometryViewDir );
             float nodeReflectionTimeValue = uNodeReflectionTime * 0.18;
             vec3 nodeReflectionDirection = normalize( vec3(
-              -0.42 + sin( nodeReflectionTimeValue ) * 0.16,
-               0.52 + cos( nodeReflectionTimeValue * 0.83 ) * 0.12,
+              -0.55 + sin( nodeReflectionTimeValue ) * 0.16,
+               0.74 + cos( nodeReflectionTimeValue * 0.83 ) * 0.12,
                1.0
             ) );
             float nodeReflectionDot = max( dot( nodeSurfaceNormal, nodeReflectionDirection ), 0.0 );
             float nodeReflectionMask = smoothstep( 0.58, 0.86, nodeReflectionDot );
             nodeReflectionMask = pow( nodeReflectionMask, 1.15 );
             float nodeViewResponse = 0.75 + pow( 1.0 - max( dot( nodeSurfaceNormal, nodeViewDirection ), 0.0 ), 1.6 ) * 0.25;
-            float nodeGlassReflection = nodeReflectionMask * nodeViewResponse;
+            // Label-zone dip: the reflection blob lives in the opaque
+            // pass, so no renderOrder can lift the label above it - the
+            // blob itself must keep out of the disc centre where the
+            // label sits. Its centre is also pushed higher (direction
+            // above) so the bright pool and its circular edge rest
+            // toward the upper limb instead of crossing the text band.
+            float nodeCenterDip = 1.0 - 0.62 * smoothstep( 0.7, 0.97, max( dot( nodeSurfaceNormal, nodeViewDirection ), 0.0 ) );
+            float nodeGlassReflection = nodeReflectionMask * nodeViewResponse * nodeCenterDip;
             vec3 nodeReflectionTint = vec3( 0.86, 0.94, 1.0 );
             outgoingLight += nodeReflectionTint * nodeGlassReflection * ${reflectionStrength.toFixed(3)};
 
             #include <opaque_fragment>`,
         )
       }
-      material.customProgramCacheKey = () => `node-body-v4-${isSummonNode ? 'summon' : celestialKind ?? 'legacy'}`
+      material.customProgramCacheKey = () => `node-body-v5-${isSummonNode ? 'summon' : celestialKind ?? 'legacy'}`
       const mesh = new THREE.Mesh(geometry, material)
       mesh.position.copy(layout.get(node.id) ?? new THREE.Vector3())
       const spinSeed = seedFromString(`${node.id}:spin`)
@@ -3982,8 +4089,9 @@ export default function KnowledgeGraph3D({
         const companion = new THREE.Mesh(
           new THREE.SphereGeometry(nodeRadius * 0.3, 18, 12),
           new THREE.MeshStandardMaterial({
-            color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.6,
-            emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.24,
+            color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.75,
+            roughnessMap: surface?.roughnessMap,
+            emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.34,
             roughness: 1, metalness: 0, transparent: false, opacity: 1,
           }),
         )
@@ -4001,7 +4109,7 @@ export default function KnowledgeGraph3D({
         // the summon planets (type color as the atmosphere color).
         const atmosphere = new THREE.Mesh(
           new THREE.SphereGeometry(nodeRadius * 1.06, 32, 20),
-          createSummonAtmosphereMaterial(new THREE.Color(nodeColor), 0.85),
+          createSummonAtmosphereMaterial(new THREE.Color(nodeColor), 0.55),
         )
         atmosphere.position.copy(mesh.position)
         atmosphere.userData = { nodeId: node.id, markerKind: 'node-atmosphere', baseOpacity: 0, opacityRange: 0, followNodeScale: true }
@@ -4139,7 +4247,7 @@ export default function KnowledgeGraph3D({
         depthWrite: false,
       }))
       label.position.copy(mesh.position)
-      label.renderOrder = 20
+      label.renderOrder = 44
       const labelWidth = nodeRadius * (isCluster ? 2.55 : 2.22)
       const labelHeight = nodeRadius * (isCluster ? 1.26 : 1.08)
       label.scale.set(labelWidth, labelHeight, 1)
@@ -4197,7 +4305,7 @@ export default function KnowledgeGraph3D({
       const glowColor = inactive ? 0xc0b59c : holding ? 0xffd48a : armed ? 0xffba5d : palette.glow
       const haloColor = inactive ? 0xd8ceb3 : holding ? 0xffe9bc : armed ? 0xffd48a : palette.halo
       const surfaceTexture = summonCelestialTextures[paletteIndex]
-      const coreEmissiveIntensity = inactive ? 0.22 : holding ? 0.88 : armed ? 1.18 : isSelected ? 0.96 : 0.52
+      const coreEmissiveIntensity = inactive ? 0.32 : holding ? 0.88 : armed ? 1.18 : isSelected ? 1.02 : 0.78
       // Matte planet, not a glass marble: no transmission / clearcoat /
       // iridescence, high roughness, and relief from the seeded bump map.
       // The day/night split is done in the shader patch below (crisper
@@ -4207,6 +4315,7 @@ export default function KnowledgeGraph3D({
         map: surfaceTexture.map,
         bumpMap: surfaceTexture.bumpMap,
         bumpScale: 1.7,
+        roughnessMap: surfaceTexture.roughnessMap,
         color: inactive ? coreColor : 0xffffff,
         emissive: glowColor,
         // Terrain-mapped emissive, same as the main-graph bodies: the
@@ -4235,7 +4344,7 @@ export default function KnowledgeGraph3D({
           // not just up close.
           float summonLight = dot(normalize(normal), normalize(vec3(-0.46, 0.58, 0.72)));
           float summonDay = smoothstep(-0.3, 0.48, summonLight);
-          diffuseColor.rgb *= mix(vec3(0.1, 0.11, 0.17), vec3(1.2, 1.17, 1.1), summonDay);`,
+          diffuseColor.rgb *= mix(vec3(0.17, 0.18, 0.25), vec3(1.3, 1.26, 1.18), summonDay);`,
         )
         shader.fragmentShader = shader.fragmentShader.replace(
           '#include <emissivemap_fragment>',
@@ -4246,7 +4355,7 @@ export default function KnowledgeGraph3D({
           // and by the day factor so the night side sinks instead of
           // glowing as a flat disc.
           totalEmissiveRadiance *= 0.5 + 0.62 * dot(diffuseColor.rgb, vec3(0.3333));
-          totalEmissiveRadiance *= mix(0.35, 1.0, summonDay);
+          totalEmissiveRadiance *= mix(0.48, 1.0, summonDay);
           float summonRim = pow(1.0 - clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0), 4.15);
           float summonTranslucency = pow(1.0 - abs(summonLight), 2.4);
           totalEmissiveRadiance += vec3(${rimColor.r.toFixed(4)}, ${rimColor.g.toFixed(4)}, ${rimColor.b.toFixed(4)}) * (summonRim * 0.13 + summonTranslucency * 0.04);`,
@@ -4264,7 +4373,7 @@ export default function KnowledgeGraph3D({
         new THREE.SphereGeometry(size * 1.055, 40, 28),
         createSummonAtmosphereMaterial(
           new THREE.Color(haloColor),
-          inactive ? 0.22 : holding ? 1.3 : armed ? 1.1 : isSelected ? 1 : 0.72,
+          inactive ? 0.18 : holding ? 1.1 : armed ? 0.95 : isSelected ? 0.85 : 0.42,
         ),
       )
       atmosphere.userData = { role: 'atmosphereShell' }
@@ -4571,9 +4680,9 @@ export default function KnowledgeGraph3D({
           })
         }
         const label = new THREE.Sprite(new THREE.SpriteMaterial({
-          map: createNodeLabelTexture(String(star.number)),
+          map: createSummonNumeralTexture(String(star.number)),
           transparent: true,
-          opacity: clearing ? 0.44 : resolvedAge < 1.45 ? 0 : 0.74,
+          opacity: clearing ? 0.44 : resolvedAge < 1.45 ? 0 : 1,
           depthWrite: false,
           // The drawn number sits just in front of its own (opaque) core,
           // so it stays readable on its own star, but a star in front of
@@ -4588,7 +4697,7 @@ export default function KnowledgeGraph3D({
         // labels - see the resolvedLabel branch.
         const labelWidth = Math.max(0.78, size * 2.22)
         const labelHeight = Math.max(0.39, size * 1.08)
-        label.position.set(0, 0, size + 0.04)
+        label.position.set(0, 0, size * 1.12 + 0.02)
         label.scale.set(labelWidth, labelHeight, 1)
         label.userData = { role: 'resolvedLabel', createdAt: star.resolvedAt, baseWidth: labelWidth, baseHeight: labelHeight, starSize: size }
         root.add(label)
@@ -4615,7 +4724,7 @@ export default function KnowledgeGraph3D({
         child.renderOrder = child.userData.role === 'core'
           ? 20
           : child.userData.role === 'resolvedLabel'
-            ? 32
+            ? 38
             : child.userData.role === 'summonSelectedCorona'
                 ? 32
                 : child.userData.role === 'summonSelectedStarburst'
@@ -4672,7 +4781,7 @@ export default function KnowledgeGraph3D({
       const hasContent = isContentNode(node)
       const active = id === selectedId || id === hoveredId || id === focusId
       mat.opacity = 1
-      mat.emissiveIntensity = active ? 1.55 : related.has(id) ? (hasContent ? 0.72 : 0.56) : selectedId ? 0.05 : (hasContent ? 0.5 : isClusterNode(node) ? 0.68 : 0.28)
+      mat.emissiveIntensity = active ? 1.55 : related.has(id) ? (hasContent ? 0.72 : 0.56) : selectedId ? 0.05 : (hasContent ? 0.6 : isClusterNode(node) ? 0.72 : 0.38)
       const baseVisualScale = active ? MAX_NODE_VISUAL_SCALE : related.has(id) ? (hasContent ? 1.25 : 1.16) : 1
       mesh.userData.baseVisualScale = baseVisualScale
       mesh.scale.setScalar(baseVisualScale)
