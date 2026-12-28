@@ -79,17 +79,21 @@ const summonNodeColors = {
   outerGlow: 0x8a6728,
 }
 
-// Jewel re-grade: same six hues as before, saturation pushed up and
-// cores lifted out of the murk (the old cores were so dark that, after
-// the surface painter's gradient, an idle star's disc averaged ~10%
-// luminance and only its fresnel rim read - the "glass bubble" look).
+// Value re-grade (this round): the previous "jewel" cores still sat
+// at HSL lightness 26-34 - deep gem shades whose VALUE ceiling capped
+// every downstream lift (three rounds of raising emissive floors
+// could not fix a base colour that dark, and the night side sank into
+// the background). Hues are untouched; lightness now sits at 41-49 so
+// the palettes read as GLOWING gems - bright violet / teal / blue /
+// gold - and the day/night contrast in the core shader patch does the
+// separation work instead of a flat overall lift.
 const summonStarPalettes = [
-  { core: 0x4577c4, glow: 0xaac4f2, halo: 0xd5e7ff, particle: 0xf4fbff },
-  { core: 0x2abcb5, glow: 0x92e3da, halo: 0xc8efe9, particle: 0xe9fffb },
-  { core: 0x6959bb, glow: 0xb4a6e4, halo: 0xded7ff, particle: 0xf4efff },
-  { core: 0xd79c00, glow: 0xf0c13d, halo: 0xf3d695, particle: 0xfff3d2 },
-  { core: 0xa563b5, glow: 0xd4a1dd, halo: 0xead4f0, particle: 0xfff0ff },
-  { core: 0x74aabc, glow: 0xc2e6f1, halo: 0xedfdff, particle: 0xffffff },
+  { core: 0x4b8dec, glow: 0xbed1f5, halo: 0xe0edff, particle: 0xf9fdff },
+  { core: 0x27e8df, glow: 0xa7e8e1, halo: 0xd1f1ec, particle: 0xeefffc },
+  { core: 0x7b66e3, glow: 0xc2b8ea, halo: 0xe7e2ff, particle: 0xf7f4ff },
+  { core: 0xfdb800, glow: 0xfbcc58, halo: 0xf4dba4, particle: 0xfff4d8 },
+  { core: 0xc873dc, glow: 0xdcb2e4, halo: 0xeedcf3, particle: 0xfff5ff },
+  { core: 0x84cae0, glow: 0xd2edf5, halo: 0xf7feff, particle: 0xffffff },
 ]
 
 const getNodeColor = (node?: KnowledgeNode) => {
@@ -4737,10 +4741,13 @@ export default function KnowledgeGraph3D({
           `#include <normal_fragment_maps>
           // Strong day/night shaping: a narrow terminator band and a deep
           // night side give the sphere readable volume at any distance,
-          // not just up close.
+          // not just up close. Contrast widened this round (lit face up,
+          // night face down, terminator slightly narrower): brightness
+          // comes from the palette VALUE now, and this split is what
+          // keeps the brighter body from reading as a flat disc.
           float summonLight = dot(normalize(normal), normalize(vec3(-0.46, 0.58, 0.72)));
-          float summonDay = smoothstep(-0.3, 0.48, summonLight);
-          diffuseColor.rgb *= mix(vec3(0.44, 0.45, 0.54), vec3(1.42, 1.38, 1.3), summonDay);`,
+          float summonDay = smoothstep(-0.22, 0.42, summonLight);
+          diffuseColor.rgb *= mix(vec3(0.33, 0.35, 0.46), vec3(1.66, 1.62, 1.52), summonDay);`,
         )
         shader.fragmentShader = shader.fragmentShader.replace(
           '#include <emissivemap_fragment>',
@@ -4749,16 +4756,16 @@ export default function KnowledgeGraph3D({
           // surface relief stays readable instead of being veiled by a
           // flat glow (state colors and intensities themselves unchanged),
           // and by the day factor so the night side sinks instead of
-          // glowing as a flat disc. Redesign floors: the old modulation
-          // (0.5 + 0.62 * luma, night 0.62) multiplied an already dark
-          // texture down to a fraction of itself - the body vanished
-          // and only the rim shell remained. Floors are raised so the
-          // terrain carries the disc at every distance.
+          // glowing as a flat disc. The day factor now spans wider
+          // (0.72 night / 1.14 day) to match the diffuse split, and the
+          // rim term carries silhouette separation against the dark
+          // background - contrast, not another flat floor raise (the
+          // palette value lift is what actually brightened the body).
           totalEmissiveRadiance *= 0.74 + 0.38 * dot(diffuseColor.rgb, vec3(0.3333));
-          totalEmissiveRadiance *= mix(0.8, 1.06, summonDay);
-          float summonRim = pow(1.0 - clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0), 4.15);
+          totalEmissiveRadiance *= mix(0.72, 1.14, summonDay);
+          float summonRim = pow(1.0 - clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0), 3.6);
           float summonTranslucency = pow(1.0 - abs(summonLight), 2.4);
-          totalEmissiveRadiance += vec3(${rimColor.r.toFixed(4)}, ${rimColor.g.toFixed(4)}, ${rimColor.b.toFixed(4)}) * (summonRim * 0.09 + summonTranslucency * 0.03);`,
+          totalEmissiveRadiance += vec3(${rimColor.r.toFixed(4)}, ${rimColor.g.toFixed(4)}, ${rimColor.b.toFixed(4)}) * (summonRim * 0.17 + summonTranslucency * 0.045);`,
         )
       }
       const core = new THREE.Mesh(
