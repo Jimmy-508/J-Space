@@ -624,7 +624,7 @@ export default function App() {
   const [armedSummonStarId, setArmedSummonStarId] = useState<string>()
   const [holdingSummonStarId, setHoldingSummonStarId] = useState<string>()
   const [summonResult, setSummonResult] = useState<number>()
-  const [summonResultOverlay, setSummonResultOverlay] = useState<{ value: number; starId: string; nonce: number }>()
+  const [summonResultOverlay, setSummonResultOverlay] = useState<{ value: number; starId: string; nonce: number; blackHoleOrigin?: { x: number; y: number } }>()
   const [summonResultTarget, setSummonResultTarget] = useState<{ x: number; y: number }>()
   const [clearingResolved, setClearingResolved] = useState(false)
   const [videoSize, setVideoSize] = useState({ width: 640, height: 480 })
@@ -650,6 +650,15 @@ export default function App() {
   const summonExitTimerRef = useRef<number | undefined>(undefined)
   const summonDeployTimerRef = useRef<number | undefined>(undefined)
   const summonChargeAudioRef = useRef<string | undefined>(undefined)
+  // Touch/mouse black hole origin, reported by the scene during a
+  // pointer charge and tagged with the star being charged, so a later
+  // gesture draw can never inherit a stale burst origin. Gesture
+  // (fist) draws never report here.
+  const holdingSummonStarIdRef = useRef<string | undefined>(undefined)
+  const summonBlackHoleOriginRef = useRef<{ point: { x: number; y: number }; starId?: string } | undefined>(undefined)
+  const handleSummonBlackHoleOriginChange = useCallback((point?: { x: number; y: number }) => {
+    summonBlackHoleOriginRef.current = point ? { point, starId: holdingSummonStarIdRef.current } : undefined
+  }, [])
   const universeUiSnapshotRef = useRef<{
     selectedId?: string
     focusId?: string
@@ -973,6 +982,7 @@ export default function App() {
     setSelectedSummonStarId(deselecting ? undefined : id)
     setArmedSummonStarId(undefined)
     setHoldingSummonStarId(undefined)
+    summonBlackHoleOriginRef.current = undefined
     summonChargeAudioRef.current = undefined
     setSummonStars((current) => current.map((star) => {
       if (star.status === 'resolved' || star.status === 'clearing') return star
@@ -987,6 +997,7 @@ export default function App() {
     setSelectedSummonStarId(undefined)
     setArmedSummonStarId(undefined)
     setHoldingSummonStarId(undefined)
+    summonBlackHoleOriginRef.current = undefined
     summonChargeAudioRef.current = undefined
     setSummonStars((current) => current.map((star) => {
       if (star.status === 'resolved' || star.status === 'clearing') return star
@@ -1005,6 +1016,7 @@ export default function App() {
   }, [armedSummonStarId, selectedSummonStarId])
 
   const holdSummonStar = useCallback((id?: string) => {
+    holdingSummonStarIdRef.current = id
     if (id && summonChargeAudioRef.current !== id) {
       summonChargeAudioRef.current = id
       audioManagerRef.current?.playSummonCharge()
@@ -1035,7 +1047,7 @@ export default function App() {
     summonChargeAudioRef.current = undefined
     audioManagerRef.current?.playSummonShatter()
     setSummonResult(star.number)
-    setSummonResultOverlay({ value: star.number, starId: id, nonce: performance.now() })
+    setSummonResultOverlay({ value: star.number, starId: id, nonce: performance.now(), blackHoleOrigin: summonBlackHoleOriginRef.current?.starId === id ? summonBlackHoleOriginRef.current.point : undefined })
     setSelectedSummonStarId(undefined)
     setArmedSummonStarId(undefined)
     setHoldingSummonStarId(undefined)
@@ -1521,6 +1533,7 @@ export default function App() {
         onSummonStarHoldChange={holdSummonStar}
         onSummonStarTrigger={triggerSummonStar}
         onSummonResultTargetChange={setSummonResultTarget}
+        onSummonBlackHoleOriginChange={handleSummonBlackHoleOriginChange}
         onSelectionJourney={handleSelectionJourney}
       />
       <div
@@ -1532,11 +1545,15 @@ export default function App() {
       {isSummonActive && summonResultOverlay ? (
         <div
           key={summonResultOverlay.nonce}
-          className="summon-result-number"
+          className={`summon-result-number ${summonResultOverlay.blackHoleOrigin ? 'from-black-hole' : ''}`}
           aria-live="polite"
           style={{
             '--return-dx': `${(summonResultTarget?.x ?? viewportSize.width / 2) - viewportSize.width / 2}px`,
             '--return-dy': `${(summonResultTarget?.y ?? viewportSize.height / 2) - viewportSize.height / 2}px`,
+            ...(summonResultOverlay.blackHoleOrigin ? {
+              '--origin-dx': `${summonResultOverlay.blackHoleOrigin.x - viewportSize.width / 2}px`,
+              '--origin-dy': `${summonResultOverlay.blackHoleOrigin.y - viewportSize.height / 2}px`,
+            } : {}),
           } as CSSProperties}
         >{summonResultOverlay.value}</div>
       ) : null}

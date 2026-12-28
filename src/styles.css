@@ -900,6 +900,41 @@ button:disabled {
   }
 }
 
+/* Touch/mouse draws only: the numeral bursts out of the black hole
+   that swallowed the star, then follows the exact same flight spec
+   (full-size hold at centre, return to the star, fade). */
+.summon-result-number.from-black-hole {
+  --origin-dx: 0px;
+  --origin-dy: 0px;
+  animation-name: summon-result-number-flight-from-hole;
+}
+
+@keyframes summon-result-number-flight-from-hole {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) translate(var(--origin-dx), var(--origin-dy)) scale(0.1);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.05);
+  }
+  28% {
+    transform: translate(-50%, -50%) scale(1);
+  }
+  62% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  84% {
+    opacity: 0.92;
+    transform: translate(-50%, -50%) translate(var(--return-dx), var(--return-dy)) scale(0.18);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) translate(var(--return-dx), var(--return-dy)) scale(0.08);
+  }
+}
+
 .hand-energy-layer {
   position: fixed;
   left: 0;
