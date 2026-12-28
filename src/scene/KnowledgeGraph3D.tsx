@@ -752,14 +752,17 @@ const createStarFlareTexture = () => {
   return new THREE.CanvasTexture(canvas)
 }
 
-// Planet surface + matching bump map for one summon palette. Both canvases
-// are painted in the same seeded pass, so every crater and continent in the
-// color map has its relief in the bump map. The surface is deliberately
-// matte and terrain-rich (continents, crater fields, cloud wisps) - the old
-// smooth gradient + currents read as a glass marble under the old material.
-const createSummonCelestialTexture = (palette: (typeof summonStarPalettes)[number], seed: number) => {
-  const width = 1024
-  const height = 512
+// Seeded celestial surface painter shared by the summon planets and the
+// main-graph node bodies. Every body gets a color map + matching bump map
+// from the same seeded pass. Kinds: 'planet' (rocky world with continents,
+// crater fields, cloud wisps, polar caps), 'moon' (same rocky family, no
+// clouds / caps - an airless cratered satellite), 'gas' (banded giant),
+// 'ice' (pale crystalline world with crack networks), 'star' (granular
+// glowing stellar surface).
+type CelestialPalette = { core: number; glow: number; halo: number; particle: number }
+type CelestialKind = 'planet' | 'moon' | 'gas' | 'ice' | 'star'
+
+const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, seed: number, width = 512, height = 256) => {
   const S = width / 512
   const canvas = document.createElement('canvas')
   canvas.width = width
@@ -785,173 +788,292 @@ const createSummonCelestialTexture = (palette: (typeof summonStarPalettes)[numbe
   const glow = new THREE.Color(palette.glow)
   const halo = new THREE.Color(palette.halo)
   const toRgba = (color: THREE.Color, alpha: number) => `rgba(${Math.round(color.r * 255)}, ${Math.round(color.g * 255)}, ${Math.round(color.b * 255)}, ${alpha})`
-  const body = ctx.createLinearGradient(0, 0, 0, height)
-  body.addColorStop(0, toRgba(core.clone().multiplyScalar(0.22), 1))
-  body.addColorStop(0.2, toRgba(core.clone().multiplyScalar(0.62), 1))
-  body.addColorStop(0.49, toRgba(core.clone().lerp(glow, 0.24), 1))
-  body.addColorStop(0.78, toRgba(core.clone().multiplyScalar(0.48), 1))
-  body.addColorStop(1, toRgba(core.clone().multiplyScalar(0.16), 1))
-  ctx.fillStyle = body
-  ctx.fillRect(0, 0, width, height)
-  bumpCtx.fillStyle = 'rgb(128, 128, 128)'
-  bumpCtx.fillRect(0, 0, width, height)
-
-  const blob = (
-    target: CanvasRenderingContext2D,
-    x: number,
-    y: number,
-    radius: number,
-    style: string,
-  ) => {
+  const blob = (target: CanvasRenderingContext2D, x: number, y: number, radius: number, style: string) => {
     const gradient = target.createRadialGradient(x, y, 0, x, y, radius)
     gradient.addColorStop(0, style)
     gradient.addColorStop(1, 'rgba(0, 0, 0, 0)')
     target.fillStyle = gradient
     target.fillRect(x - radius, y - radius, radius * 2, radius * 2)
   }
+  const bodyGradient = (topStop: number, midStop: number, bottomStop: number) => {
+    const body = ctx.createLinearGradient(0, 0, 0, height)
+    body.addColorStop(0, toRgba(core.clone().multiplyScalar(topStop), 1))
+    body.addColorStop(0.2, toRgba(core.clone().multiplyScalar(0.62), 1))
+    body.addColorStop(0.49, toRgba(core.clone().lerp(glow, midStop), 1))
+    body.addColorStop(0.78, toRgba(core.clone().multiplyScalar(0.48), 1))
+    body.addColorStop(1, toRgba(core.clone().multiplyScalar(bottomStop), 1))
+    ctx.fillStyle = body
+    ctx.fillRect(0, 0, width, height)
+    bumpCtx.fillStyle = 'rgb(128, 128, 128)'
+    bumpCtx.fillRect(0, 0, width, height)
+  }
 
-  // Continents / terrain masses: soft mottling in both maps.
-  for (let index = 0; index < 34; index += 1) {
-    const x = rand() * width
-    const y = height * 0.14 + rand() * height * 0.72
-    const radius = (16 + rand() * 74) * S
-    const lighten = rand() > 0.44
-    const tint = lighten ? glow.clone().lerp(halo, 0.35) : core.clone().multiplyScalar(0.5)
-    blob(ctx, x, y, radius, toRgba(tint, 0.1 + rand() * 0.16))
-    const shade = lighten ? 178 + Math.floor(rand() * 56) : 46 + Math.floor(rand() * 40)
-    blob(bumpCtx, x, y, radius, `rgba(${shade}, ${shade}, ${shade}, ${0.22 + rand() * 0.24})`)
-    if (x < radius) {
-      blob(ctx, x + width, y, radius, toRgba(tint, 0.08))
-      blob(bumpCtx, x + width, y, radius, `rgba(${shade}, ${shade}, ${shade}, 0.2)`)
+  if (kind === 'planet' || kind === 'moon') {
+    bodyGradient(0.22, 0.24, 0.16)
+    // Continents / terrain masses: soft mottling in both maps.
+    for (let index = 0; index < 34; index += 1) {
+      const x = rand() * width
+      const y = height * 0.14 + rand() * height * 0.72
+      const radius = (16 + rand() * 74) * S
+      const lighten = rand() > 0.44
+      const tint = lighten ? glow.clone().lerp(halo, 0.35) : core.clone().multiplyScalar(0.5)
+      blob(ctx, x, y, radius, toRgba(tint, 0.1 + rand() * 0.16))
+      const shade = lighten ? 178 + Math.floor(rand() * 56) : 46 + Math.floor(rand() * 40)
+      blob(bumpCtx, x, y, radius, `rgba(${shade}, ${shade}, ${shade}, ${0.22 + rand() * 0.24})`)
+      if (x < radius) {
+        blob(ctx, x + width, y, radius, toRgba(tint, 0.08))
+        blob(bumpCtx, x + width, y, radius, `rgba(${shade}, ${shade}, ${shade}, 0.2)`)
+      }
+      if (x > width - radius) {
+        blob(ctx, x - width, y, radius, toRgba(tint, 0.08))
+        blob(bumpCtx, x - width, y, radius, `rgba(${shade}, ${shade}, ${shade}, 0.2)`)
+      }
     }
-    if (x > width - radius) {
-      blob(ctx, x - width, y, radius, toRgba(tint, 0.08))
-      blob(bumpCtx, x - width, y, radius, `rgba(${shade}, ${shade}, ${shade}, 0.2)`)
+    // Landmass clusters: overlapping blobs form defined continents.
+    for (let cluster = 0; cluster < 7; cluster += 1) {
+      const cx = rand() * width
+      const cy = height * 0.16 + rand() * height * 0.68
+      const lighten = rand() > 0.4
+      const tint = lighten ? glow.clone().lerp(halo, 0.3) : core.clone().multiplyScalar(0.42)
+      const shade = lighten ? 196 : 34
+      const blobs = 6 + Math.floor(rand() * 5)
+      for (let index = 0; index < blobs; index += 1) {
+        const x = cx + (rand() - 0.5) * 150 * S
+        const y = cy + (rand() - 0.5) * 64 * S
+        const radius = (14 + rand() * 32) * S
+        blob(ctx, x, y, radius, toRgba(tint, 0.16 + rand() * 0.15))
+        blob(bumpCtx, x, y, radius, `rgba(${shade}, ${shade}, ${shade}, ${0.3 + rand() * 0.22})`)
+      }
+    }
+    // Large crater basins.
+    for (let index = 0; index < 15; index += 1) {
+      const x = rand() * width
+      const y = height * 0.1 + rand() * height * 0.8
+      const radius = (9 + rand() * 17) * S
+      ctx.beginPath()
+      ctx.arc(x, y, radius, 0, Math.PI * 2)
+      ctx.fillStyle = `rgba(0, 0, 0, ${0.2 + rand() * 0.14})`
+      ctx.fill()
+      ctx.beginPath()
+      ctx.arc(x, y, radius, 0, Math.PI * 2)
+      ctx.strokeStyle = toRgba(halo, 0.16 + rand() * 0.14)
+      ctx.lineWidth = Math.max(1, radius * 0.16)
+      ctx.stroke()
+      ctx.beginPath()
+      ctx.arc(x, y, radius * 0.94, Math.PI * 0.85, Math.PI * 1.75)
+      ctx.strokeStyle = toRgba(halo, 0.2 + rand() * 0.16)
+      ctx.lineWidth = Math.max(1, radius * 0.2)
+      ctx.stroke()
+      const bowl = bumpCtx.createRadialGradient(x, y, 0, x, y, radius)
+      bowl.addColorStop(0, 'rgba(10, 10, 10, 0.8)')
+      bowl.addColorStop(0.72, 'rgba(70, 70, 70, 0.4)')
+      bowl.addColorStop(0.9, 'rgba(250, 250, 250, 0.75)')
+      bowl.addColorStop(1, 'rgba(0, 0, 0, 0)')
+      bumpCtx.fillStyle = bowl
+      bumpCtx.fillRect(x - radius, y - radius, radius * 2, radius * 2)
+    }
+    // Crater field.
+    for (let index = 0; index < 150; index += 1) {
+      const x = rand() * width
+      const y = height * 0.08 + rand() * height * 0.84
+      const radius = (1.4 + rand() * rand() * 6.2) * S
+      ctx.beginPath()
+      ctx.arc(x, y, radius, 0, Math.PI * 2)
+      ctx.fillStyle = `rgba(0, 0, 0, ${0.16 + rand() * 0.16})`
+      ctx.fill()
+      ctx.beginPath()
+      ctx.arc(x, y, radius, Math.PI * 0.9, Math.PI * 1.7)
+      ctx.strokeStyle = toRgba(halo, 0.14 + rand() * 0.14)
+      ctx.lineWidth = Math.max(0.6, radius * 0.28)
+      ctx.stroke()
+      const bowl = bumpCtx.createRadialGradient(x, y, 0, x, y, radius)
+      bowl.addColorStop(0, 'rgba(16, 16, 16, 0.7)')
+      bowl.addColorStop(0.78, 'rgba(96, 96, 96, 0.3)')
+      bowl.addColorStop(0.92, 'rgba(245, 245, 245, 0.62)')
+      bowl.addColorStop(1, 'rgba(0, 0, 0, 0)')
+      bumpCtx.fillStyle = bowl
+      bumpCtx.fillRect(x - radius, y - radius, radius * 2, radius * 2)
+    }
+    // Rocky micro-grain.
+    for (let index = 0; index < 2600; index += 1) {
+      const x = rand() * width
+      const y = rand() * height
+      const radius = (0.5 + rand() * 1.3) * S
+      const light = rand() > 0.5
+      ctx.beginPath()
+      ctx.arc(x, y, radius, 0, Math.PI * 2)
+      ctx.fillStyle = light ? toRgba(halo, 0.05 + rand() * 0.06) : `rgba(0, 0, 0, ${0.05 + rand() * 0.07})`
+      ctx.fill()
+      const shade = light ? 205 : 52
+      bumpCtx.beginPath()
+      bumpCtx.arc(x, y, radius, 0, Math.PI * 2)
+      bumpCtx.fillStyle = `rgba(${shade}, ${shade}, ${shade}, ${0.25 + rand() * 0.3})`
+      bumpCtx.fill()
+    }
+    if (kind === 'planet') {
+      // Cloud wisps: thin stretched veils, almost no relief.
+      ctx.globalCompositeOperation = 'screen'
+      for (let index = 0; index < 15; index += 1) {
+        const x = rand() * width
+        const y = height * 0.12 + rand() * height * 0.76
+        const length = (40 + rand() * 130) * S
+        const gradient = ctx.createRadialGradient(x, y, 0, x, y, length)
+        gradient.addColorStop(0, toRgba(halo, 0.05 + rand() * 0.06))
+        gradient.addColorStop(1, 'rgba(0, 0, 0, 0)')
+        ctx.save()
+        ctx.translate(x, y)
+        ctx.scale(1, 0.16 + rand() * 0.1)
+        ctx.translate(-x, -y)
+        ctx.fillStyle = gradient
+        ctx.fillRect(x - length, y - length, length * 2, length * 2)
+        ctx.restore()
+      }
+      ctx.globalCompositeOperation = 'source-over'
+      // Polar caps: pale, slightly raised.
+      const capNorth = ctx.createLinearGradient(0, 0, 0, height * 0.16)
+      capNorth.addColorStop(0, toRgba(halo, 0.34))
+      capNorth.addColorStop(1, 'rgba(0, 0, 0, 0)')
+      ctx.fillStyle = capNorth
+      ctx.fillRect(0, 0, width, height * 0.16)
+      const capSouth = ctx.createLinearGradient(0, height, 0, height * 0.86)
+      capSouth.addColorStop(0, toRgba(halo, 0.3))
+      capSouth.addColorStop(1, 'rgba(0, 0, 0, 0)')
+      ctx.fillStyle = capSouth
+      ctx.fillRect(0, height * 0.84, width, height * 0.16)
+      const capBump = bumpCtx.createLinearGradient(0, 0, 0, height * 0.16)
+      capBump.addColorStop(0, 'rgba(210, 210, 210, 0.4)')
+      capBump.addColorStop(1, 'rgba(0, 0, 0, 0)')
+      bumpCtx.fillStyle = capBump
+      bumpCtx.fillRect(0, 0, width, height * 0.16)
+    }
+  } else if (kind === 'gas') {
+    bodyGradient(0.3, 0.3, 0.24)
+    // Horizontal cloud bands with wavy edges, drawn in short segments.
+    const bandCount = 20 + Math.floor(rand() * 5)
+    const bandHeight = height / bandCount
+    for (let band = 0; band < bandCount; band += 1) {
+      const phase = rand() * Math.PI * 2
+      const amp = (1 + rand() * 3.4) * S
+      const tint = band % 3 === 0 ? halo : band % 3 === 1 ? glow : core.clone().multiplyScalar(0.7)
+      const alpha = 0.1 + rand() * 0.2
+      ctx.fillStyle = toRgba(tint, alpha)
+      const shade = band % 2 === 0 ? 168 : 96
+      bumpCtx.fillStyle = `rgba(${shade}, ${shade}, ${shade}, 0.13)`
+      for (let x = 0; x < width; x += 32 * S) {
+        const wobble = Math.sin((x / width) * Math.PI * 4 + phase) * amp
+        ctx.fillRect(x, band * bandHeight + wobble, 32 * S + 1, bandHeight + 1)
+        bumpCtx.fillRect(x, band * bandHeight + wobble, 32 * S + 1, bandHeight + 1)
+      }
+    }
+    // Storm ovals.
+    for (let index = 0; index < 5; index += 1) {
+      const x = rand() * width
+      const y = height * 0.2 + rand() * height * 0.6
+      const radius = (16 + rand() * 30) * S
+      ctx.save()
+      ctx.translate(x, y)
+      ctx.scale(1, 0.42)
+      ctx.translate(-x, -y)
+      blob(ctx, x, y, radius, toRgba(index % 2 === 0 ? halo : core, 0.14 + rand() * 0.12))
+      ctx.restore()
+      blob(bumpCtx, x, y, radius * 0.5, `rgba(210, 210, 210, ${0.1 + rand() * 0.1})`)
+    }
+    // Fine band shimmer.
+    for (let index = 0; index < 900; index += 1) {
+      const x = rand() * width
+      const y = rand() * height
+      ctx.fillStyle = rand() > 0.5 ? toRgba(halo, 0.05) : 'rgba(0, 0, 0, 0.05)'
+      ctx.fillRect(x, y, (6 + rand() * 22) * S, 1.1 * S)
+    }
+  } else if (kind === 'ice') {
+    // Pale crystalline base, mostly halo/white with a cool core tint.
+    const iceBase = ctx.createLinearGradient(0, 0, 0, height)
+    iceBase.addColorStop(0, toRgba(halo.clone().lerp(new THREE.Color(0xffffff), 0.4), 1))
+    iceBase.addColorStop(0.5, toRgba(glow.clone().lerp(halo, 0.55), 1))
+    iceBase.addColorStop(1, toRgba(core.clone().lerp(halo, 0.3), 1))
+    ctx.fillStyle = iceBase
+    ctx.fillRect(0, 0, width, height)
+    bumpCtx.fillStyle = 'rgb(150, 150, 150)'
+    bumpCtx.fillRect(0, 0, width, height)
+    for (let index = 0; index < 20; index += 1) {
+      const x = rand() * width
+      const y = rand() * height
+      const radius = (20 + rand() * 60) * S
+      blob(ctx, x, y, radius, toRgba(rand() > 0.5 ? halo : core, 0.05 + rand() * 0.07))
+      blob(bumpCtx, x, y, radius, `rgba(178, 178, 178, ${0.12 + rand() * 0.14})`)
+    }
+    // Crack network: branching random walks, bright ice line over a soft
+    // shadow; the bump map carves them in.
+    for (let index = 0; index < 46; index += 1) {
+      let x = rand() * width
+      let y = rand() * height
+      let angle = rand() * Math.PI * 2
+      const segments = 4 + Math.floor(rand() * 6)
+      const drawWalk = (target: CanvasRenderingContext2D, style: string, lineWidth: number, offset: number) => {
+        let px = x + offset
+        let py = y + offset
+        let pa = angle
+        target.beginPath()
+        target.moveTo(px, py)
+        let walkState = Math.floor(rand() * 1e9)
+        const walkRand = () => {
+          walkState = (Math.imul(walkState ^ (walkState >>> 13), 0x5bd1e995) + 0x6d2b79f5) >>> 0
+          return (walkState >>> 8) / 16777216
+        }
+        for (let step = 0; step < segments; step += 1) {
+          pa += (walkRand() - 0.5) * 1.15
+          const len = (9 + walkRand() * 22) * S
+          px += Math.cos(pa) * len
+          py += Math.sin(pa) * len * 0.62
+          target.lineTo(px, py)
+        }
+        target.strokeStyle = style
+        target.lineWidth = lineWidth
+        target.stroke()
+      }
+      drawWalk(ctx, toRgba(core, 0.28), 2.4 * S, 0.8 * S)
+      drawWalk(ctx, 'rgba(255, 255, 255, 0.5)', 1.3 * S, 0)
+      drawWalk(bumpCtx, 'rgba(40, 40, 40, 0.55)', 2 * S, 0)
+    }
+    // Sparkle specks.
+    for (let index = 0; index < 700; index += 1) {
+      const x = rand() * width
+      const y = rand() * height
+      ctx.fillStyle = `rgba(255, 255, 255, ${0.1 + rand() * 0.22})`
+      ctx.fillRect(x, y, 1.3 * S, 1.3 * S)
+    }
+  } else {
+    // 'star': bright granular surface that also drives the emissive map.
+    const starBase = ctx.createLinearGradient(0, 0, 0, height)
+    starBase.addColorStop(0, toRgba(glow.clone().lerp(halo, 0.25), 1))
+    starBase.addColorStop(0.5, toRgba(glow.clone().lerp(new THREE.Color(0xffffff), 0.18), 1))
+    starBase.addColorStop(1, toRgba(core.clone().lerp(glow, 0.4), 1))
+    ctx.fillStyle = starBase
+    ctx.fillRect(0, 0, width, height)
+    bumpCtx.fillStyle = 'rgb(128, 128, 128)'
+    bumpCtx.fillRect(0, 0, width, height)
+    for (let index = 0; index < 13; index += 1) {
+      const x = rand() * width
+      const y = rand() * height
+      const radius = (26 + rand() * 70) * S
+      blob(ctx, x, y, radius, toRgba(halo, 0.1 + rand() * 0.13))
+    }
+    for (let index = 0; index < 5200; index += 1) {
+      const x = rand() * width
+      const y = rand() * height
+      const radius = (0.6 + rand() * 2.1) * S
+      const bright = rand() > 0.42
+      ctx.beginPath()
+      ctx.arc(x, y, radius, 0, Math.PI * 2)
+      ctx.fillStyle = bright ? `rgba(255, 255, 255, ${0.1 + rand() * 0.24})` : toRgba(core, 0.08 + rand() * 0.16)
+      ctx.fill()
+      const shade = bright ? 215 : 70
+      bumpCtx.beginPath()
+      bumpCtx.arc(x, y, radius, 0, Math.PI * 2)
+      bumpCtx.fillStyle = `rgba(${shade}, ${shade}, ${shade}, ${0.2 + rand() * 0.25})`
+      bumpCtx.fill()
     }
   }
-
-  // Landmass clusters: overlapping blobs form defined continents with
-  // readable coastlines at on-screen sizes.
-  for (let cluster = 0; cluster < 7; cluster += 1) {
-    const cx = rand() * width
-    const cy = height * 0.16 + rand() * height * 0.68
-    const lighten = rand() > 0.4
-    const tint = lighten ? glow.clone().lerp(halo, 0.3) : core.clone().multiplyScalar(0.42)
-    const shade = lighten ? 196 : 34
-    const blobs = 6 + Math.floor(rand() * 5)
-    for (let index = 0; index < blobs; index += 1) {
-      const x = cx + (rand() - 0.5) * 150 * S
-      const y = cy + (rand() - 0.5) * 64 * S
-      const radius = (14 + rand() * 32) * S
-      blob(ctx, x, y, radius, toRgba(tint, 0.16 + rand() * 0.15))
-      blob(bumpCtx, x, y, radius, `rgba(${shade}, ${shade}, ${shade}, ${0.3 + rand() * 0.22})`)
-    }
-  }
-
-  // Large crater basins: the signature relief of a rocky world.
-  for (let index = 0; index < 15; index += 1) {
-    const x = rand() * width
-    const y = height * 0.1 + rand() * height * 0.8
-    const radius = (9 + rand() * 17) * S
-    ctx.beginPath()
-    ctx.arc(x, y, radius, 0, Math.PI * 2)
-    ctx.fillStyle = `rgba(0, 0, 0, ${0.2 + rand() * 0.14})`
-    ctx.fill()
-    ctx.beginPath()
-    ctx.arc(x, y, radius, 0, Math.PI * 2)
-    ctx.strokeStyle = toRgba(halo, 0.16 + rand() * 0.14)
-    ctx.lineWidth = Math.max(1, radius * 0.16)
-    ctx.stroke()
-    ctx.beginPath()
-    ctx.arc(x, y, radius * 0.94, Math.PI * 0.85, Math.PI * 1.75)
-    ctx.strokeStyle = toRgba(halo, 0.2 + rand() * 0.16)
-    ctx.lineWidth = Math.max(1, radius * 0.2)
-    ctx.stroke()
-    const bowl = bumpCtx.createRadialGradient(x, y, 0, x, y, radius)
-    bowl.addColorStop(0, 'rgba(10, 10, 10, 0.8)')
-    bowl.addColorStop(0.72, 'rgba(70, 70, 70, 0.4)')
-    bowl.addColorStop(0.9, 'rgba(250, 250, 250, 0.75)')
-    bowl.addColorStop(1, 'rgba(0, 0, 0, 0)')
-    bumpCtx.fillStyle = bowl
-    bumpCtx.fillRect(x - radius, y - radius, radius * 2, radius * 2)
-  }
-
-  // Crater field: dark bowl + bright rim in color, inverted relief in bump.
-  for (let index = 0; index < 150; index += 1) {
-    const x = rand() * width
-    const y = height * 0.08 + rand() * height * 0.84
-    const radius = (1.4 + rand() * rand() * 6.2) * S
-    ctx.beginPath()
-    ctx.arc(x, y, radius, 0, Math.PI * 2)
-    ctx.fillStyle = `rgba(0, 0, 0, ${0.16 + rand() * 0.16})`
-    ctx.fill()
-    ctx.beginPath()
-    ctx.arc(x, y, radius, Math.PI * 0.9, Math.PI * 1.7)
-    ctx.strokeStyle = toRgba(halo, 0.14 + rand() * 0.14)
-    ctx.lineWidth = Math.max(0.6, radius * 0.28)
-    ctx.stroke()
-    const bowl = bumpCtx.createRadialGradient(x, y, 0, x, y, radius)
-    bowl.addColorStop(0, 'rgba(16, 16, 16, 0.7)')
-    bowl.addColorStop(0.78, 'rgba(96, 96, 96, 0.3)')
-    bowl.addColorStop(0.92, 'rgba(245, 245, 245, 0.62)')
-    bowl.addColorStop(1, 'rgba(0, 0, 0, 0)')
-    bumpCtx.fillStyle = bowl
-    bumpCtx.fillRect(x - radius, y - radius, radius * 2, radius * 2)
-  }
-
-  // Rocky micro-grain: thousands of tiny light/dark specks break up the
-  // remaining smoothness on both maps.
-  for (let index = 0; index < 2600; index += 1) {
-    const x = rand() * width
-    const y = rand() * height
-    const radius = (0.5 + rand() * 1.3) * S
-    const light = rand() > 0.5
-    ctx.beginPath()
-    ctx.arc(x, y, radius, 0, Math.PI * 2)
-    ctx.fillStyle = light ? toRgba(halo, 0.05 + rand() * 0.06) : `rgba(0, 0, 0, ${0.05 + rand() * 0.07})`
-    ctx.fill()
-    const shade = light ? 205 : 52
-    bumpCtx.beginPath()
-    bumpCtx.arc(x, y, radius, 0, Math.PI * 2)
-    bumpCtx.fillStyle = `rgba(${shade}, ${shade}, ${shade}, ${0.25 + rand() * 0.3})`
-    bumpCtx.fill()
-  }
-
-  // Cloud wisps: thin stretched veils, almost no relief.
-  ctx.globalCompositeOperation = 'screen'
-  for (let index = 0; index < 15; index += 1) {
-    const x = rand() * width
-    const y = height * 0.12 + rand() * height * 0.76
-    const length = (40 + rand() * 130) * S
-    const gradient = ctx.createRadialGradient(x, y, 0, x, y, length)
-    gradient.addColorStop(0, toRgba(halo, 0.05 + rand() * 0.06))
-    gradient.addColorStop(1, 'rgba(0, 0, 0, 0)')
-    ctx.save()
-    ctx.translate(x, y)
-    ctx.scale(1, 0.16 + rand() * 0.1)
-    ctx.translate(-x, -y)
-    ctx.fillStyle = gradient
-    ctx.fillRect(x - length, y - length, length * 2, length * 2)
-    ctx.restore()
-  }
-  ctx.globalCompositeOperation = 'source-over'
-
-  // Polar caps: pale, slightly raised.
-  const capNorth = ctx.createLinearGradient(0, 0, 0, height * 0.16)
-  capNorth.addColorStop(0, toRgba(halo, 0.34))
-  capNorth.addColorStop(1, 'rgba(0, 0, 0, 0)')
-  ctx.fillStyle = capNorth
-  ctx.fillRect(0, 0, width, height * 0.16)
-  const capSouth = ctx.createLinearGradient(0, height, 0, height * 0.86)
-  capSouth.addColorStop(0, toRgba(halo, 0.3))
-  capSouth.addColorStop(1, 'rgba(0, 0, 0, 0)')
-  ctx.fillStyle = capSouth
-  ctx.fillRect(0, height * 0.84, width, height * 0.16)
-  const capBump = bumpCtx.createLinearGradient(0, 0, 0, height * 0.16)
-  capBump.addColorStop(0, 'rgba(210, 210, 210, 0.4)')
-  capBump.addColorStop(1, 'rgba(0, 0, 0, 0)')
-  bumpCtx.fillStyle = capBump
-  bumpCtx.fillRect(0, 0, width, height * 0.16)
 
   const map = new THREE.CanvasTexture(canvas)
   map.minFilter = THREE.LinearFilter
@@ -963,6 +1085,72 @@ const createSummonCelestialTexture = (palette: (typeof summonStarPalettes)[numbe
   bumpMap.magFilter = THREE.LinearFilter
   bumpMap.wrapS = THREE.RepeatWrapping
   return { map, bumpMap }
+}
+
+const createSummonCelestialTexture = (palette: CelestialPalette, seed: number) =>
+  createCelestialSurface('planet', palette, seed, 1024, 512)
+
+const seedFromString = (value: string) => {
+  let hash = 2166136261
+  for (let index = 0; index < value.length; index += 1) {
+    hash = Math.imul(hash ^ value.charCodeAt(index), 16777619)
+  }
+  return ((hash >>> 0) % 100000) / 100000
+}
+
+// Node body palettes derive from the node's type color so the type hue
+// stays the body's dominant color (getNodeColor semantics untouched).
+const deriveNodeCelestialPalette = (typeColor: number, desaturate = 0): CelestialPalette => {
+  const base = new THREE.Color(typeColor)
+  const lift = (color: THREE.Color, amount: number) => color.clone().lerp(new THREE.Color(0xffffff), amount)
+  const soften = (color: THREE.Color) => {
+    if (desaturate <= 0) return color
+    const gray = new THREE.Color(color.r * 0.45 + color.g * 0.4 + color.b * 0.35)
+    gray.setRGB(
+      color.r * 0.299 + color.g * 0.587 + color.b * 0.114,
+      color.r * 0.299 + color.g * 0.587 + color.b * 0.114,
+      color.r * 0.299 + color.g * 0.587 + color.b * 0.114,
+    )
+    return color.clone().lerp(gray, desaturate)
+  }
+  return {
+    core: soften(base.clone().multiplyScalar(0.5)).getHex(),
+    glow: soften(base.clone()).getHex(),
+    halo: soften(lift(base, 0.55)).getHex(),
+    particle: soften(lift(base, 0.72)).getHex(),
+  }
+}
+
+const nodeCelestialKind = (type: KnowledgeNode['type']): CelestialKind => {
+  if (type === 'topic') return 'star'
+  if (type === 'project') return 'planet'
+  if (type === 'resource') return 'moon'
+  if (type === 'website') return 'gas'
+  return 'ice'
+}
+
+// Concentric thin-ring texture for ringed gas giants (drawn in the ring
+// geometry's planar UV space).
+const createGasGiantRingTexture = () => {
+  const canvas = document.createElement('canvas')
+  canvas.width = 256
+  canvas.height = 256
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return new THREE.CanvasTexture(canvas)
+  ctx.clearRect(0, 0, 256, 256)
+  for (let radius = 74; radius < 127; radius += 1) {
+    const t = (radius - 74) / 53
+    const band = Math.sin(t * Math.PI * 9.5) * 0.5 + 0.5
+    const alpha = 0.05 + band * 0.3 * Math.sin(t * Math.PI)
+    ctx.beginPath()
+    ctx.arc(128, 128, radius, 0, Math.PI * 2)
+    ctx.strokeStyle = `rgba(255, 255, 255, ${alpha.toFixed(3)})`
+    ctx.lineWidth = 1
+    ctx.stroke()
+  }
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.minFilter = THREE.LinearFilter
+  return texture
 }
 
 // Thin atmosphere shell for a summon planet: a fresnel limb glow in the
@@ -1396,6 +1584,21 @@ export default function KnowledgeGraph3D({
     () => summonStarPalettes.map((palette, index) => createSummonCelestialTexture(palette, 0.137 + index * 0.149)),
     [],
   )
+  const gasGiantRingTexture = useMemo(() => createGasGiantRingTexture(), [])
+  // Node body surfaces are generated once per node id and cached across
+  // rebuilds (the node effect rebuilds on every selection change, and
+  // re-painting 28-100 canvases per click would jank). Cost per node is
+  // bounded: two 512x256 canvases.
+  const nodeSurfaceCacheRef = useRef(new Map<string, { map: THREE.Texture; bumpMap: THREE.Texture }>())
+  const getNodeCelestialSurface = (node: KnowledgeNode, kind: CelestialKind) => {
+    const key = `${node.id}:${node.type}`
+    const cached = nodeSurfaceCacheRef.current.get(key)
+    if (cached) return cached
+    const palette = deriveNodeCelestialPalette(typeColors[node.type] ?? typeColors.topic, kind === 'moon' ? 0.35 : 0)
+    const surface = createCelestialSurface(kind, palette, seedFromString(node.id), 512, 256)
+    nodeSurfaceCacheRef.current.set(key, surface)
+    return surface
+  }
 
   const setSelectedSummonFocusDistance = (camera: THREE.PerspectiveCamera, requestedDistance: number) => {
     const target = cameraTargetRef.current
@@ -2648,6 +2851,7 @@ export default function KnowledgeGraph3D({
         const nodeId = object.userData.nodeId as string | undefined
         const nodeMesh = nodeId ? nodeMeshesRef.current.get(nodeId) : undefined
         if (nodeMesh) object.position.copy(nodeMesh.position)
+        if (object.userData.followNodeScale && nodeMesh) object.scale.setScalar(nodeMesh.scale.x)
         const distanceBoost = object.userData.distanceAware
           ? THREE.MathUtils.clamp((camera.position.distanceTo(object.position) - 24) / 46, 0, 0.18)
           : 0
@@ -2723,6 +2927,8 @@ export default function KnowledgeGraph3D({
         const material = mesh.material as THREE.MeshStandardMaterial
         const nodeReflectionTime = material.userData.nodeReflectionTime as { value: number } | undefined
         if (nodeReflectionTime) nodeReflectionTime.value = time
+        const spinSpeed = mesh.userData.spinSpeed as number | undefined
+        if (spinSpeed) mesh.rotation.y += spinSpeed * deltaSeconds
 
         if (!isClusterNode(node)) return
         const world = new THREE.Vector3()
@@ -3225,6 +3431,15 @@ export default function KnowledgeGraph3D({
       linkObjectsRef.current.push(carrier)
       group.add(carrier)
     })
+    // Prune cached surfaces for nodes that left the graph.
+    const aliveSurfaceKeys = new Set(data.nodes.map((node) => `${node.id}:${node.type}`))
+    nodeSurfaceCacheRef.current.forEach((surface, key) => {
+      if (!aliveSurfaceKeys.has(key)) {
+        surface.map.dispose()
+        surface.bumpMap.dispose()
+        nodeSurfaceCacheRef.current.delete(key)
+      }
+    })
     data.nodes.forEach((node) => {
       const isCluster = isClusterNode(node)
       const isSummonNode = node.id === SUMMON_NODE_ID
@@ -3232,17 +3447,57 @@ export default function KnowledgeGraph3D({
       const nodeRadius = getKnowledgeNodeRadius(node)
       const nodeColor = isSummonNode ? summonNodeColors.core : typeColors[node.type]
       const geometry = new THREE.SphereGeometry(nodeRadius, isCluster || hasContent ? 48 : 36, isCluster || hasContent ? 32 : 24)
+      // Celestial bodies: every non-summon node gets a seeded procedural
+      // surface for its type (topic=star, project=planet, resource=moon,
+      // website=gas giant, file=ice world). The summon node keeps its
+      // legacy gold-orb material untouched.
+      const celestialKind = isSummonNode ? undefined : nodeCelestialKind(node.type)
+      const surface = celestialKind ? getNodeCelestialSurface(node, celestialKind) : undefined
+      const materialParams: THREE.MeshStandardMaterialParameters = celestialKind === 'star'
+        ? {
+            color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.3,
+            emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: isCluster ? 0.85 : 0.5,
+            roughness: 1, metalness: 0,
+          }
+        : celestialKind === 'planet'
+          ? {
+              color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.75,
+              emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.3, roughness: 0.95, metalness: 0,
+            }
+          : celestialKind === 'moon'
+            ? {
+                color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.95,
+                emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.24, roughness: 1, metalness: 0,
+              }
+            : celestialKind === 'gas'
+              ? {
+                  color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.35,
+                  emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.3, roughness: 0.85, metalness: 0,
+                }
+              : celestialKind === 'ice'
+                ? {
+                    color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.5,
+                    emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.34, roughness: 0.55, metalness: 0,
+                  }
+                : {
+                    color: nodeColor, emissive: nodeColor,
+                    emissiveIntensity: isCluster ? 0.68 : hasContent ? 0.42 : 0.26,
+                    roughness: hasContent ? 0.38 : 0.5,
+                  }
       const material = new THREE.MeshStandardMaterial({
-        color: nodeColor,
-        emissive: nodeColor,
-        emissiveIntensity: isCluster ? 0.68 : hasContent ? 0.42 : 0.26,
-        roughness: hasContent ? 0.38 : 0.5,
+        ...materialParams,
         transparent: true,
         opacity: 1,
         blending: THREE.NormalBlending,
         depthTest: true,
         depthWrite: false,
       })
+      // Per-kind sheen + body solidity for the reflection patch below:
+      // legacy orbs stay ethereal (centre alpha 0.24), celestial bodies
+      // are solid worlds with a subtler glancing sheen.
+      const reflectionStrength = celestialKind === 'star' ? 0.1 : celestialKind === 'ice' ? 0.3 : celestialKind ? 0.16 : 0.36
+      const centerAlpha = celestialKind === 'star' ? 0.94 : celestialKind ? 0.97 : 0.24
+      const edgeAlpha = celestialKind ? 1 : 0.9
       const nodeReflectionTime = { value: 0 }
       material.userData.nodeReflectionTime = nodeReflectionTime
       material.onBeforeCompile = (shader) => {
@@ -3267,33 +3522,63 @@ export default function KnowledgeGraph3D({
             float nodeViewResponse = 0.75 + pow( 1.0 - max( dot( nodeSurfaceNormal, nodeViewDirection ), 0.0 ), 1.6 ) * 0.25;
             float nodeGlassReflection = nodeReflectionMask * nodeViewResponse;
             vec3 nodeReflectionTint = vec3( 0.86, 0.94, 1.0 );
-            outgoingLight += nodeReflectionTint * nodeGlassReflection * 0.36;
+            outgoingLight += nodeReflectionTint * nodeGlassReflection * ${reflectionStrength.toFixed(3)};
 
             float nodeFrontFacing = max( dot( nodeSurfaceNormal, nodeViewDirection ), 0.0 );
             float nodeCenterMask = smoothstep( 0.45, 0.90, nodeFrontFacing );
-            diffuseColor.a = mix( 0.90, 0.24, nodeCenterMask );
+            diffuseColor.a = mix( ${edgeAlpha.toFixed(3)}, ${centerAlpha.toFixed(3)}, nodeCenterMask );
             #include <opaque_fragment>`,
         )
       }
-      material.customProgramCacheKey = () => 'node-body-front-alpha-dynamic-reflection-v2'
+      material.customProgramCacheKey = () => `node-body-v3-${celestialKind ?? 'legacy'}`
       const mesh = new THREE.Mesh(geometry, material)
       mesh.position.copy(layout.get(node.id) ?? new THREE.Vector3())
+      const spinSeed = seedFromString(`${node.id}:spin`)
       mesh.userData = {
         node,
         basePosition: mesh.position.clone(),
         baseVisualScale: 1,
+        spinSpeed: isSummonNode ? 0 : (0.02 + spinSeed * 0.035) * (spinSeed > 0.5 ? 1 : -1),
+        spinPhase: spinSeed * Math.PI * 2,
       }
+      mesh.rotation.y = spinSeed * Math.PI * 2
       group.add(mesh)
       nodeMeshesRef.current.set(node.id, mesh)
-      if (hasContent) {
-        const ring = new THREE.Mesh(
-          new THREE.RingGeometry(nodeRadius + 0.12, nodeRadius + 0.17, 48),
-          makeHaloMaterial(typeColors[node.type], selectedId ? 0.16 : 0.2),
+      // A seeded third of website (gas giant) nodes carry a tilted
+      // physical ring instead of the flat content ring - deterministic
+      // per node id, identical on every load.
+      const hasPlanetRing = node.type === 'website' && Math.floor(seedFromString(`${node.id}:ring`) * 3) === 0
+      if (hasContent && hasPlanetRing) {
+        const planetRing = new THREE.Mesh(
+          new THREE.RingGeometry(nodeRadius * 1.42, nodeRadius * 2.1, 72),
+          new THREE.MeshBasicMaterial({
+            map: gasGiantRingTexture,
+            color: new THREE.Color(typeColors[node.type]).lerp(new THREE.Color(0xffffff), 0.25),
+            transparent: true,
+            opacity: 0.55,
+            side: THREE.DoubleSide,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          }),
         )
-        ring.position.copy(mesh.position)
-        ring.userData = { nodeId: node.id, markerKind: 'content-ring', baseOpacity: selectedId ? 0.09 : 0.14, opacityRange: 0.055, baseScale: 1, scaleRange: 0.035, faceCamera: true }
-        contentMarkersRef.current.push(ring)
-        group.add(ring)
+        planetRing.position.copy(mesh.position)
+        const ringSeed = seedFromString(`${node.id}:ring-tilt`)
+        planetRing.rotation.set(1.05 + ringSeed * 0.5, ringSeed * 0.8 - 0.4, 0.2)
+        planetRing.userData = { nodeId: node.id, markerKind: 'planet-ring', baseOpacity: 0.42, opacityRange: 0.07, speed: 0.3, spin: 0.0011 * (ringSeed > 0.5 ? 1 : -1), followNodeScale: true }
+        coreEffectsRef.current.push(planetRing)
+        group.add(planetRing)
+      }
+      if (hasContent) {
+        if (!hasPlanetRing) {
+          const ring = new THREE.Mesh(
+            new THREE.RingGeometry(nodeRadius + 0.12, nodeRadius + 0.17, 48),
+            makeHaloMaterial(typeColors[node.type], selectedId ? 0.16 : 0.2),
+          )
+          ring.position.copy(mesh.position)
+          ring.userData = { nodeId: node.id, markerKind: 'content-ring', baseOpacity: selectedId ? 0.09 : 0.14, opacityRange: 0.055, baseScale: 1, scaleRange: 0.035, faceCamera: true }
+          contentMarkersRef.current.push(ring)
+          group.add(ring)
+        }
         const flare = new THREE.Sprite(new THREE.SpriteMaterial({
           map: selectedId === node.id ? softDiscTexture : starFlareTexture,
           color: typeColors[node.type],
@@ -3308,35 +3593,32 @@ export default function KnowledgeGraph3D({
         contentMarkersRef.current.push(flare)
         group.add(flare)
       } else if (isCluster) {
-        const clusterGlow = new THREE.Mesh(new THREE.SphereGeometry(1.04, 22, 14), makeHaloMaterial(typeColors[node.type], 0.08))
-        clusterGlow.position.copy(mesh.position)
-        clusterGlow.userData = { nodeId: node.id, markerKind: 'cluster-glow', baseOpacity: 0.045, opacityRange: 0.025, baseScale: 1, scaleRange: 0.04 }
-        contentMarkersRef.current.push(clusterGlow)
-        group.add(clusterGlow)
-        const innerGlow = new THREE.Mesh(new THREE.SphereGeometry(1.16, 24, 14), makeHaloMaterial(typeColors[node.type], 0.1))
-        innerGlow.position.copy(mesh.position)
-        innerGlow.userData = { nodeId: node.id, baseOpacity: 0.08, opacityRange: 0.045, speed: 0.42, distanceAware: true }
-        coreEffectsRef.current.push(innerGlow)
-        group.add(innerGlow)
-        const outerGlow = new THREE.Mesh(new THREE.SphereGeometry(1.72, 24, 14), makeHaloMaterial(typeColors[node.type], 0.045))
-        outerGlow.position.copy(mesh.position)
-        outerGlow.userData = { nodeId: node.id, baseOpacity: 0.035, opacityRange: 0.025, speed: 0.28, distanceAware: true }
-        coreEffectsRef.current.push(outerGlow)
-        group.add(outerGlow)
-        ;[
-          { radius: 0.92, width: 0.035, rotation: [0.85, 0.2, 0.1], speed: 0.0018, opacity: 0.22 },
-          { radius: 1.18, width: 0.022, rotation: [1.15, -0.5, 0.45], speed: -0.0012, opacity: 0.14 },
-        ].forEach((ringConfig) => {
-          const coreRing = new THREE.Mesh(
-            new THREE.RingGeometry(ringConfig.radius, ringConfig.radius + ringConfig.width, 80),
-            makeHaloMaterial(typeColors[node.type], ringConfig.opacity),
-          )
-          coreRing.position.copy(mesh.position)
-          coreRing.rotation.set(ringConfig.rotation[0], ringConfig.rotation[1], ringConfig.rotation[2])
-          coreRing.userData = { nodeId: node.id, baseOpacity: ringConfig.opacity * 0.48, opacityRange: ringConfig.opacity * 0.24, speed: 0.36, spin: ringConfig.speed }
-          coreEffectsRef.current.push(coreRing)
-          group.add(coreRing)
-        })
+        // Halo slimming: the old three stacked glow spheres
+        // (clusterGlow / innerGlow / outerGlow) plus a second orbit ring
+        // and a flare are replaced by ONE corona sprite; a single orbit
+        // ring with its satellite dots remains as the cluster's ring.
+        const corona = new THREE.Sprite(new THREE.SpriteMaterial({
+          map: softDiscTexture,
+          color: typeColors[node.type],
+          opacity: 0.16,
+          transparent: true,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        }))
+        corona.position.copy(mesh.position)
+        corona.scale.setScalar(nodeRadius * 3.6)
+        corona.userData = { nodeId: node.id, markerKind: 'star-corona', baseOpacity: 0.15, opacityRange: 0.05, speed: 0.33, faceCamera: true, distanceAware: true }
+        coreEffectsRef.current.push(corona)
+        group.add(corona)
+        const coreRing = new THREE.Mesh(
+          new THREE.RingGeometry(0.92, 0.92 + 0.035, 80),
+          makeHaloMaterial(typeColors[node.type], 0.22),
+        )
+        coreRing.position.copy(mesh.position)
+        coreRing.rotation.set(0.85, 0.2, 0.1)
+        coreRing.userData = { nodeId: node.id, baseOpacity: 0.22 * 0.48, opacityRange: 0.22 * 0.24, speed: 0.36, spin: 0.0018 }
+        coreEffectsRef.current.push(coreRing)
+        group.add(coreRing)
         const orbit = new THREE.Object3D()
         orbit.position.copy(mesh.position)
         orbit.rotation.set(0.9, 0.18, 0.2)
@@ -3358,19 +3640,33 @@ export default function KnowledgeGraph3D({
         })
         coreEffectsRef.current.push(orbit)
         group.add(orbit)
-        const coreFlare = new THREE.Sprite(new THREE.SpriteMaterial({
-          map: selectedId === node.id ? softDiscTexture : starFlareTexture,
+      }
+      if (!isSummonNode && celestialKind === 'planet') {
+        // Project worlds get the same thin fresnel atmosphere family as
+        // the summon planets (type color as the atmosphere color).
+        const atmosphere = new THREE.Mesh(
+          new THREE.SphereGeometry(nodeRadius * 1.06, 32, 20),
+          createSummonAtmosphereMaterial(new THREE.Color(nodeColor), 0.85),
+        )
+        atmosphere.position.copy(mesh.position)
+        atmosphere.userData = { nodeId: node.id, markerKind: 'node-atmosphere', baseOpacity: 0, opacityRange: 0, followNodeScale: true }
+        coreEffectsRef.current.push(atmosphere)
+        group.add(atmosphere)
+      }
+      if (!isSummonNode && celestialKind === 'star' && !isCluster) {
+        const starGlow = new THREE.Sprite(new THREE.SpriteMaterial({
+          map: softDiscTexture,
           color: typeColors[node.type],
-          opacity: 0.1,
+          opacity: 0.13,
           transparent: true,
           blending: THREE.AdditiveBlending,
           depthWrite: false,
         }))
-        coreFlare.position.copy(mesh.position)
-        coreFlare.scale.setScalar(1.56)
-        coreFlare.userData = { nodeId: node.id, baseOpacity: 0.075, opacityRange: 0.03, speed: 0.33, faceCamera: true, distanceAware: true }
-        coreEffectsRef.current.push(coreFlare)
-        group.add(coreFlare)
+        starGlow.position.copy(mesh.position)
+        starGlow.scale.setScalar(nodeRadius * 3.1)
+        starGlow.userData = { nodeId: node.id, markerKind: 'star-glow', baseOpacity: 0.12, opacityRange: 0.04, speed: 0.4, faceCamera: true, distanceAware: true }
+        coreEffectsRef.current.push(starGlow)
+        group.add(starGlow)
       }
       if (isSummonNode) {
         const summonHalo = new THREE.Sprite(new THREE.SpriteMaterial({
@@ -3471,7 +3767,7 @@ export default function KnowledgeGraph3D({
       labelSpritesRef.current.push(label)
       group.add(label)
     })
-  }, [data, layout, selectedId, softDiscTexture])
+  }, [data, layout, selectedId, softDiscTexture, gasGiantRingTexture])
 
   useEffect(() => {
     const group = summonGroupRef.current
