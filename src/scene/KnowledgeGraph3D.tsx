@@ -712,7 +712,14 @@ const createNodeLabelTexture = (title: string) => {
   ctx.textBaseline = 'middle'
   ctx.lineWidth = 5
   ctx.strokeStyle = 'rgba(3, 8, 19, 0.78)'
-  ctx.fillStyle = 'rgba(242, 248, 255, 0.92)'
+  ctx.fillStyle = 'rgba(242, 248, 255, 1)'
+  // A faint soft shadow cushions the glyphs against the body's own
+  // brightness: the body sheen / emissive lives in the opaque pass
+  // behind the label, so no renderOrder can separate them - the
+  // contrast has to come from the label itself. Kept deliberately
+  // light (a haze, not a black box outline).
+  ctx.shadowColor = 'rgba(2, 6, 16, 0.55)'
+  ctx.shadowBlur = 6
   const maxWidth = 214
   let text = title
   while (ctx.measureText(text).width > maxWidth && text.length > 2) {
@@ -3149,17 +3156,22 @@ export default function KnowledgeGraph3D({
         if (visible) {
           const material = label.material as THREE.SpriteMaterial
           const depth = THREE.MathUtils.clamp((distance - 10) / 54, 0, 1)
-          const baseOpacity = label.userData.isCluster
-            ? THREE.MathUtils.lerp(0.78, 0.52, depth)
-            : THREE.MathUtils.lerp(0.76, 0.42, depth)
           const depthScale = THREE.MathUtils.lerp(1.04, 0.88, depth)
-          const depthOrder = Math.round(THREE.MathUtils.lerp(20, 14, depth))
-          const priorityOpacity = selected ? 0.94 : hovered ? 0.92 : 0.9
+          const depthOrder = Math.round(THREE.MathUtils.lerp(21, 18, depth))
           const priorityBoost = selected ? 1.2 : hovered || focused ? 1.14 : 1
           const clusterBoost = priority ? 1 : label.userData.isCluster ? 1.08 : 1
 
-          material.opacity = priority ? priorityOpacity : baseOpacity
-          label.renderOrder = priority ? 23 : depthOrder
+          // Labels are FULLY opaque and sit above every light layer of
+          // their own node (atmosphere shell, corona, halos and glows
+          // all live at renderOrder 0; the body's sheen is inside the
+          // opaque pass and can never be separated by ordering). The
+          // old distance/priority opacity fade (0.42-0.94) let the
+          // bright body shine through the glyphs and wash the text
+          // out - the brighter the body, the worse the wash. Priority
+          // is now expressed by scale only. depthTest stays on, so a
+          // nearer node's opaque body still occludes this label.
+          material.opacity = 1
+          label.renderOrder = priority ? 24 : depthOrder
           labelCameraDirection.copy(camera.position).sub(labelWorld).normalize().applyQuaternion(labelParentInverseQuaternion)
           label.position.copy(nodeMesh.position).addScaledVector(
             labelCameraDirection,
@@ -4197,11 +4209,21 @@ export default function KnowledgeGraph3D({
         bumpScale: 1.7,
         color: inactive ? coreColor : 0xffffff,
         emissive: glowColor,
+        // Terrain-mapped emissive, same as the main-graph bodies: the
+        // state glow follows the surface relief instead of veiling the
+        // whole disc in one flat luminous wash. A flat emissive (no
+        // emissiveMap) is what made these opaque, depth-writing solids
+        // READ as translucent glass bubbles on device - the body
+        // itself never had an alpha source (transparent: false,
+        // opacity 1, depthWrite on, no alpha in the shader patch),
+        // and rear stars / numerals already occluded against it.
+        emissiveMap: surfaceTexture.map,
         emissiveIntensity: coreEmissiveIntensity,
         roughness: 0.94,
         metalness: 0,
         transparent: false,
         opacity: 1,
+        depthWrite: true,
       })
       const rimColor = new THREE.Color(haloColor)
       coreMaterial.onBeforeCompile = (shader) => {
