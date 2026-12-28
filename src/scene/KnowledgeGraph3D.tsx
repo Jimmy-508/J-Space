@@ -762,7 +762,7 @@ const createStarFlareTexture = () => {
 type CelestialPalette = { core: number; glow: number; halo: number; particle: number }
 type CelestialKind = 'planet' | 'moon' | 'gas' | 'ice' | 'star'
 
-const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, seed: number, width = 512, height = 256, coarse = false) => {
+const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, seed: number, width = 512, height = 256, coarse = false, variantSeed: number | null = null) => {
   const S = width / 512
   const canvas = document.createElement('canvas')
   canvas.width = width
@@ -784,6 +784,33 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296
   }
+  // Structural individuality rolls on an INDEPENDENT stream, so enabling
+  // them never perturbs the main rand() sequence: callers that pass no
+  // variant seed (the summon-star coarse path) keep byte-identical output.
+  // Main-graph nodes pass their seed and get large-scale differences -
+  // feature density, crater size class, band count, a possible great
+  // storm spot, glowing moon cracks - instead of the same statistical
+  // texture with shuffled positions.
+  let variantState = variantSeed === null ? 0 : (Math.floor(variantSeed * 7.31e8) ^ 0x85ebca6b) >>> 0
+  const vrand = () => {
+    variantState = (variantState + 0x6d2b79f5) >>> 0
+    let t = variantState
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+  const hasVariant = variantSeed !== null
+  const vDensity = hasVariant ? 0.7 + vrand() * 0.6 : 1
+  const vClusterScale = hasVariant ? 0.6 + vrand() * 0.8 : 1
+  const vCraterScale = hasVariant ? (vrand() < 0.3 ? 1.55 : 0.85 + vrand() * 0.4) : 1
+  const vCraterCount = vCraterScale > 1.3 ? 0.55 : 1
+  const vCloudScale = hasVariant ? 0.6 + vrand() * 0.9 : 1
+  const vBandScale = hasVariant ? 0.65 + vrand() * 0.7 : 1
+  const vGreatSpot = hasVariant && vrand() < 0.5
+  const vCrackScale = hasVariant ? 0.6 + vrand() * 0.9 : 1
+  const vGranuleScale = hasVariant ? 0.8 + vrand() * 0.7 : 1
+  const vFaculaeScale = hasVariant ? 0.7 + vrand() * 0.8 : 1
+  const vMoonGlowCracks = hasVariant && vrand() < 0.35
   const core = new THREE.Color(palette.core)
   const glow = new THREE.Color(palette.glow)
   const halo = new THREE.Color(palette.halo)
@@ -815,7 +842,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
     // star is only ~50-110 px across. The default path (main-graph nodes)
     // keeps the original fine detail and identical rand() consumption.
     // Continents / terrain masses: soft mottling in both maps.
-    for (let index = 0; index < (coarse ? 16 : 34); index += 1) {
+    for (let index = 0; index < (coarse ? 16 : Math.round(34 * vDensity)); index += 1) {
       const x = rand() * width
       const y = height * 0.14 + rand() * height * 0.72
       const radius = (16 + rand() * 74) * S * (coarse ? 1.8 : 1)
@@ -834,7 +861,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
       }
     }
     // Landmass clusters: overlapping blobs form defined continents.
-    for (let cluster = 0; cluster < 7; cluster += 1) {
+    for (let cluster = 0; cluster < Math.round(7 * vClusterScale); cluster += 1) {
       const cx = rand() * width
       const cy = height * 0.16 + rand() * height * 0.68
       const lighten = rand() > 0.4
@@ -850,10 +877,10 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
       }
     }
     // Large crater basins.
-    for (let index = 0; index < (coarse ? 12 : 15); index += 1) {
+    for (let index = 0; index < (coarse ? 12 : Math.round(15 * vCraterCount)); index += 1) {
       const x = rand() * width
       const y = height * 0.1 + rand() * height * 0.8
-      const radius = (9 + rand() * 17) * S * (coarse ? 1.9 : 1)
+      const radius = (9 + rand() * 17) * S * (coarse ? 1.9 : vCraterScale)
       ctx.beginPath()
       ctx.arc(x, y, radius, 0, Math.PI * 2)
       ctx.fillStyle = `rgba(0, 0, 0, ${coarse ? 0.3 + rand() * 0.16 : 0.2 + rand() * 0.14})`
@@ -877,7 +904,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
       bumpCtx.fillRect(x - radius, y - radius, radius * 2, radius * 2)
     }
     // Crater field.
-    for (let index = 0; index < (coarse ? 70 : 150); index += 1) {
+    for (let index = 0; index < (coarse ? 70 : Math.round(150 * vDensity)); index += 1) {
       const x = rand() * width
       const y = height * 0.08 + rand() * height * 0.84
       const radius = coarse ? (2.6 + rand() * rand() * 11) * S : (1.4 + rand() * rand() * 6.2) * S
@@ -917,7 +944,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
     if (kind === 'planet') {
       // Cloud wisps: thin stretched veils, almost no relief.
       ctx.globalCompositeOperation = 'screen'
-      for (let index = 0; index < (coarse ? 11 : 15); index += 1) {
+      for (let index = 0; index < (coarse ? 11 : Math.round(15 * vCloudScale)); index += 1) {
         const x = rand() * width
         const y = height * 0.12 + rand() * height * 0.76
         const length = (40 + rand() * 130) * S * (coarse ? 1.25 : 1)
@@ -950,10 +977,32 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
       bumpCtx.fillStyle = capBump
       bumpCtx.fillRect(0, 0, width, height * 0.16)
     }
+    if (kind === 'moon' && vMoonGlowCracks) {
+      // A minority of moons carry faint glowing fissures (the same map
+      // drives the emissive channel, so the cracks shimmer softly).
+      for (let index = 0; index < 6; index += 1) {
+        let x = rand() * width
+        let y = height * 0.15 + rand() * height * 0.7
+        let angle = rand() * Math.PI * 2
+        ctx.beginPath()
+        ctx.moveTo(x, y)
+        const segments = 4 + Math.floor(rand() * 4)
+        for (let step = 0; step < segments; step += 1) {
+          angle += (rand() - 0.5) * 1.1
+          const len = (10 + rand() * 20) * S
+          x += Math.cos(angle) * len
+          y += Math.sin(angle) * len * 0.62
+          ctx.lineTo(x, y)
+        }
+        ctx.strokeStyle = toRgba(halo, 0.16 + rand() * 0.12)
+        ctx.lineWidth = 1.2 * S
+        ctx.stroke()
+      }
+    }
   } else if (kind === 'gas') {
     bodyGradient(0.3, 0.3, 0.24)
     // Horizontal cloud bands with wavy edges, drawn in short segments.
-    const bandCount = 20 + Math.floor(rand() * 5)
+    const bandCount = Math.max(9, Math.round((20 + Math.floor(rand() * 5)) * vBandScale))
     const bandHeight = height / bandCount
     for (let band = 0; band < bandCount; band += 1) {
       const phase = rand() * Math.PI * 2
@@ -982,6 +1031,21 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
       ctx.restore()
       blob(bumpCtx, x, y, radius * 0.5, `rgba(210, 210, 210, ${0.1 + rand() * 0.1})`)
     }
+    if (vGreatSpot) {
+      // One dominant storm system - the feature you recognise this
+      // particular giant by from across the graph.
+      const x = rand() * width
+      const y = height * 0.3 + rand() * height * 0.4
+      const radius = (44 + rand() * 30) * S
+      ctx.save()
+      ctx.translate(x, y)
+      ctx.scale(1, 0.42)
+      ctx.translate(-x, -y)
+      blob(ctx, x, y, radius, toRgba(halo, 0.2 + rand() * 0.08))
+      blob(ctx, x, y, radius * 0.55, toRgba(core, 0.16 + rand() * 0.08))
+      ctx.restore()
+      blob(bumpCtx, x, y, radius * 0.4, `rgba(215, 215, 215, ${0.12 + rand() * 0.08})`)
+    }
     // Fine band shimmer.
     for (let index = 0; index < 900; index += 1) {
       const x = rand() * width
@@ -1008,7 +1072,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
     }
     // Crack network: branching random walks, bright ice line over a soft
     // shadow; the bump map carves them in.
-    for (let index = 0; index < 46; index += 1) {
+    for (let index = 0; index < Math.round(46 * vCrackScale); index += 1) {
       let x = rand() * width
       let y = rand() * height
       let angle = rand() * Math.PI * 2
@@ -1056,7 +1120,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
     ctx.fillRect(0, 0, width, height)
     bumpCtx.fillStyle = 'rgb(128, 128, 128)'
     bumpCtx.fillRect(0, 0, width, height)
-    for (let index = 0; index < 13; index += 1) {
+    for (let index = 0; index < Math.round(13 * vFaculaeScale); index += 1) {
       const x = rand() * width
       const y = rand() * height
       const radius = (26 + rand() * 70) * S
@@ -1065,7 +1129,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
     for (let index = 0; index < 5200; index += 1) {
       const x = rand() * width
       const y = rand() * height
-      const radius = (0.6 + rand() * 2.1) * S
+      const radius = (0.6 + rand() * 2.1) * S * vGranuleScale
       const bright = rand() > 0.42
       ctx.beginPath()
       ctx.arc(x, y, radius, 0, Math.PI * 2)
@@ -1237,6 +1301,22 @@ const deriveNodeCelestialPalette = (typeColor: number, desaturate = 0): Celestia
     halo: soften(lift(base, 0.55)).getHex(),
     particle: soften(lift(base, 0.72)).getHex(),
   }
+}
+
+// Per-node tint individuality: a small seeded HSL nudge applied to the
+// whole palette, so same-type nodes sit in the same color family yet no
+// two are exactly the same hue/lightness. Rolls come from dedicated
+// seed suffixes, independent of the surface seed stream.
+const jitterNodePalette = (palette: CelestialPalette, nodeId: string): CelestialPalette => {
+  const hue = (seedFromString(`${nodeId}:tint-h`) - 0.5) * 0.055
+  const sat = (seedFromString(`${nodeId}:tint-s`) - 0.5) * 0.09
+  const light = (seedFromString(`${nodeId}:tint-l`) - 0.5) * 0.075
+  const apply = (hex: number) => {
+    const color = new THREE.Color(hex)
+    color.offsetHSL(hue, sat, light)
+    return color.getHex()
+  }
+  return { core: apply(palette.core), glow: apply(palette.glow), halo: apply(palette.halo), particle: apply(palette.particle) }
 }
 
 const nodeCelestialKind = (type: KnowledgeNode['type']): CelestialKind => {
@@ -1756,8 +1836,8 @@ export default function KnowledgeGraph3D({
     const key = `${node.id}:${node.type}`
     const cached = nodeSurfaceCacheRef.current.get(key)
     if (cached) return cached
-    const palette = deriveNodeCelestialPalette(typeColors[node.type] ?? typeColors.topic, kind === 'moon' ? 0.35 : 0)
-    const surface = createCelestialSurface(kind, palette, seedFromString(node.id), 512, 256)
+    const palette = jitterNodePalette(deriveNodeCelestialPalette(typeColors[node.type] ?? typeColors.topic, kind === 'moon' ? 0.35 : 0), node.id)
+    const surface = createCelestialSurface(kind, palette, seedFromString(node.id), 512, 256, false, seedFromString(node.id))
     nodeSurfaceCacheRef.current.set(key, surface)
     return surface
   }
@@ -3016,6 +3096,8 @@ export default function KnowledgeGraph3D({
         const nodeId = object.userData.nodeId as string | undefined
         const nodeMesh = nodeId ? nodeMeshesRef.current.get(nodeId) : undefined
         if (nodeMesh) object.position.copy(nodeMesh.position)
+        if (nodeMesh && object.userData.offsetX) object.position.x += object.userData.offsetX
+        if (nodeMesh && object.userData.offsetY) object.position.y += object.userData.offsetY
         if (object.userData.followNodeScale && nodeMesh) object.scale.setScalar(nodeMesh.scale.x)
         const distanceBoost = object.userData.distanceAware
           ? THREE.MathUtils.clamp((camera.position.distanceTo(object.position) - 24) / 46, 0, 0.18)
@@ -3772,8 +3854,10 @@ export default function KnowledgeGraph3D({
       // per node id, identical on every load.
       const hasPlanetRing = node.type === 'website' && Math.floor(seedFromString(`${node.id}:ring`) * 3) === 0
       if (hasContent && hasPlanetRing) {
+        const ringWidthSeed = seedFromString(`${node.id}:ring-width`)
+        const ringInner = nodeRadius * (1.34 + ringWidthSeed * 0.3)
         const planetRing = new THREE.Mesh(
-          new THREE.RingGeometry(nodeRadius * 1.42, nodeRadius * 2.1, 72),
+          new THREE.RingGeometry(ringInner, ringInner + nodeRadius * (0.5 + ringWidthSeed * 0.5), 72),
           new THREE.MeshBasicMaterial({
             map: gasGiantRingTexture,
             color: new THREE.Color(typeColors[node.type]).lerp(new THREE.Color(0xffffff), 0.25),
@@ -3863,6 +3947,26 @@ export default function KnowledgeGraph3D({
         })
         coreEffectsRef.current.push(orbit)
         group.add(orbit)
+      }
+      if (!isSummonNode && celestialKind === 'moon' && seedFromString(`${node.id}:companion`) < 0.25) {
+        // A seeded minority of moons get ONE small companion body -
+        // an instant silhouette difference from across the graph.
+        const companion = new THREE.Mesh(
+          new THREE.SphereGeometry(nodeRadius * 0.3, 18, 12),
+          new THREE.MeshStandardMaterial({
+            color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.6,
+            emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.24,
+            roughness: 1, metalness: 0, transparent: true, opacity: 0.9,
+          }),
+        )
+        companion.position.copy(mesh.position)
+        companion.userData = {
+          nodeId: node.id, markerKind: 'moon-companion',
+          offsetX: nodeRadius * 2.05, offsetY: nodeRadius * 0.85,
+          baseOpacity: 0.9, opacityRange: 0, speed: 0.4,
+        }
+        coreEffectsRef.current.push(companion)
+        group.add(companion)
       }
       if (!isSummonNode && celestialKind === 'planet') {
         // Project worlds get the same thin fresnel atmosphere family as
