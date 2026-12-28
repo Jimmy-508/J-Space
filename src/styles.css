@@ -930,9 +930,27 @@ button:disabled {
 }
 
 .summon-absorption {
-  filter:
-    drop-shadow(0 0 16px rgba(255, 218, 126, 0.72))
-    drop-shadow(0 0 34px rgba(122, 215, 255, 0.34));
+  filter: drop-shadow(0 0 18px rgba(255, 214, 120, 0.45));
+}
+
+.summon-plasma-under {
+  mix-blend-mode: screen;
+  filter: blur(7px);
+}
+
+.summon-plasma-band,
+.summon-plasma-core {
+  mix-blend-mode: screen;
+}
+
+.summon-absorb-mote {
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+  filter: drop-shadow(0 0 6px rgba(255, 220, 128, 0.7));
+}
+
+.summon-sink-glow {
+  mix-blend-mode: screen;
 }
 
 .summon-source-drain {
@@ -971,16 +989,6 @@ button:disabled {
 .summon-absorb-streak.large {
   stroke: rgba(255, 244, 211, 0.72);
   filter: drop-shadow(0 0 10px rgba(255, 231, 160, 0.76));
-}
-
-.summon-absorb-particle {
-  fill: rgba(255, 233, 168, 0.92);
-  filter: drop-shadow(0 0 10px rgba(255, 216, 126, 0.92));
-}
-
-.summon-absorb-particle.chunk {
-  fill: rgba(180, 234, 255, 0.84);
-  filter: drop-shadow(0 0 12px rgba(137, 220, 255, 0.78));
 }
 
 .summon-singularity {

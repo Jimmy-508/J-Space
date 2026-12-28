@@ -2074,6 +2074,9 @@ export default function KnowledgeGraph3D({
     backgroundTimeOriginRef.current = performance.now() * 0.001
 
     const labelWorld = new THREE.Vector3()
+    const tidalScratch = new THREE.Vector3()
+    const tidalLocal = new THREE.Vector3()
+    const tidalQuat = new THREE.Quaternion()
     const labelCameraDirection = new THREE.Vector3()
     const labelParentInverseQuaternion = new THREE.Quaternion()
     let frame = 0
@@ -2966,6 +2969,34 @@ export default function KnowledgeGraph3D({
         const gestureHoldStartedAt = summonArmLockRef.current.holdingId === objectId ? summonArmLockRef.current.holdStartedAt : 0
         const holdStartedAt = pointerHoldStartedAt || gestureHoldStartedAt
         const holdProgress = holding && holdStartedAt ? THREE.MathUtils.clamp((time - holdStartedAt) / (SUMMON_CHARGE_VISUAL_MS / 1000), 0, 1) : 0
+        // Tidal stretch: while the fist black hole drains this star, the
+        // body elongates toward the hole (spaghettification) instead of
+        // just shrinking in place. Direction is computed in screen space;
+        // the core is camera-billboarded, so local X/Y map to screen axes.
+        let tidalAngle = 0
+        let tidalAlong = 1
+        let tidalAcross = 1
+        let tidalDriftX = 0
+        let tidalDriftY = 0
+        if (holding && holdProgress > 0) {
+          const occlusion = summonBlackHoleOcclusionsRef.current[0]
+          if (occlusion) {
+            const projected = object.getWorldPosition(tidalScratch).project(camera)
+            const sx = (projected.x * 0.5 + 0.5) * renderer.domElement.clientWidth
+            const sy = (-projected.y * 0.5 + 0.5) * renderer.domElement.clientHeight
+            tidalAngle = Math.atan2(-(occlusion.point.y - sy), occlusion.point.x - sx)
+            tidalAlong = (1 - holdProgress * 0.08) * (1 + holdProgress * 0.62)
+            tidalAcross = (1 - holdProgress * 0.08) * (1 - holdProgress * 0.2)
+            // Drift toward the hole: screen direction -> camera space ->
+            // world -> star-group local (core/shell positions live there).
+            tidalLocal.set(Math.cos(tidalAngle), Math.sin(tidalAngle), 0).applyQuaternion(camera.quaternion)
+            const parent = object.parent
+            if (parent) tidalLocal.applyQuaternion(parent.getWorldQuaternion(tidalQuat).invert())
+            const drift = holdProgress * 0.35
+            tidalDriftX = tidalLocal.x * drift
+            tidalDriftY = tidalLocal.y * drift
+          }
+        }
         if (object.userData.deploying) {
           const progress = THREE.MathUtils.clamp((time - (object.userData.createdAt ?? time)) / 1.08, 0, 1)
           const eased = 1 - (1 - progress) ** 3
@@ -2995,9 +3026,32 @@ export default function KnowledgeGraph3D({
               const age = child.userData.createdAt ? Math.max(0, (nowMs - child.userData.createdAt) / 1000 - delay) : 0
               material.opacity = age <= 0 ? 0 : Math.max(0, (0.56 + Math.sin(time * 1.5 + phase) * 0.08) * (1 - age / 1.12))
             }
-            if ('emissiveIntensity' in material && child.userData.role === 'core' && holding) {
-              material.emissiveIntensity = 2.2 + holdProgress * 2.2 + Math.sin(time * 18 + phase) * 0.35
-              child.scale.setScalar(1 - holdProgress * 0.3)
+            if (child.userData.role === 'core') {
+              if ('emissiveIntensity' in material && holding) {
+                material.emissiveIntensity = 2.2 + holdProgress * 2.2 + Math.sin(time * 18 + phase) * 0.35
+              }
+              if (holding && holdProgress > 0) {
+                child.rotateZ(tidalAngle)
+                child.scale.set(tidalAlong, tidalAcross, 1)
+                child.position.x = tidalDriftX
+                child.position.y = tidalDriftY
+              } else {
+                child.scale.setScalar(1)
+                child.position.x = 0
+                child.position.y = 0
+              }
+            }
+            if (child.userData.role === 'atmosphereShell') {
+              if (holding && holdProgress > 0) {
+                child.rotateZ(tidalAngle)
+                child.scale.set(tidalAlong, tidalAcross, 1)
+                child.position.x = tidalDriftX
+                child.position.y = tidalDriftY
+              } else {
+                child.scale.setScalar(1)
+                child.position.x = 0
+                child.position.y = 0
+              }
             }
             if (child.userData.role === 'celestialShell') {
               child.rotation.x += (child.userData.speed ?? 0.002) * 0.7

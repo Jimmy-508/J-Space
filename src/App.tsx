@@ -55,8 +55,6 @@ type ScreenPoint = { x: number; y: number }
 
 const distance2d = (a: ScreenPoint, b: ScreenPoint) => Math.hypot(a.x - b.x, a.y - b.y)
 
-const mix = (a: number, b: number, t: number) => a + (b - a) * t
-
 const createStarPoints = (center: ScreenPoint, outerRadius: number, innerRadius: number) =>
   Array.from({ length: 16 }, (_, index) => {
     const angle = -Math.PI / 2 + (index / 16) * Math.PI * 2
@@ -348,9 +346,63 @@ function HandEnergyOverlay({
             y: baseY + ny * swirl + uy * sink - uy * sourceSpread * (8 + (lane % 4) * 3),
           }
         }
+        // Clean centerline of the flow (same easing + quadratic bezier as
+        // sample(), without the lane swirl) carrying the plasma band.
+        const bandPoint = (t: number) => {
+          const eased = 1 - Math.pow(1 - t, 2.15)
+          return {
+            x: (1 - eased) * (1 - eased) * target.x + 2 * (1 - eased) * eased * midX + eased * eased * hand.point.x,
+            y: (1 - eased) * (1 - eased) * target.y + 2 * (1 - eased) * eased * midY + eased * eased * hand.point.y,
+          }
+        }
+        const bandWidth = (t: number) => (30 * (1 - t) + 4.5) * (0.5 + power * 0.5)
+        // Streaks / motes hug the band centerline (blended from their wide
+        // swirl sample) so the flow reads as one plasma river, not sparks.
+        const hugBand = (point: { x: number; y: number }, t: number, keep: number) => {
+          const center = bandPoint(t)
+          return { x: center.x + (point.x - center.x) * keep, y: center.y + (point.y - center.y) * keep }
+        }
+        const buildBandPath = (widthScale: number) => {
+          const steps = 26
+          const left: string[] = []
+          const right: string[] = []
+          for (let i = 0; i <= steps; i += 1) {
+            const t = i / steps
+            const p = bandPoint(t)
+            const q = bandPoint(Math.min(1, t + 0.01))
+            let vx = q.x - p.x
+            let vy = q.y - p.y
+            const vl = Math.hypot(vx, vy) || 1
+            vx /= vl
+            vy /= vl
+            const half = (bandWidth(t) * widthScale) / 2
+            left.push(`${(p.x - vy * half).toFixed(1)},${(p.y + vx * half).toFixed(1)}`)
+            right.push(`${(p.x + vy * half).toFixed(1)},${(p.y - vx * half).toFixed(1)}`)
+          }
+          return `M ${left.join(' L ')} L ${right.reverse().join(' L ')} Z`
+        }
+        // Temperature ramp along the flow: star gold -> amber -> white-hot.
+        const flowColor = (t: number) => `rgb(255, ${Math.round(196 + 52 * t)}, ${Math.round(84 + 140 * t * t)})`
+        const bandGradientId = `summon-plasma-${hand.id}`
         return (
           <g key={`summon-absorption-${hand.id}`} className="summon-absorption">
-            <g className="summon-source-drain" transform={`translate(${target.x} ${target.y}) rotate(${Math.atan2(dy, dx) * 180 / Math.PI})`}>
+            <defs>
+              <linearGradient id={bandGradientId} gradientUnits="userSpaceOnUse" x1={target.x} y1={target.y} x2={hand.point.x} y2={hand.point.y}>
+                <stop offset="0%" stopColor="#ffc95e" />
+                <stop offset="45%" stopColor="#ffb03f" />
+                <stop offset="78%" stopColor="#ffe29e" />
+                <stop offset="100%" stopColor="#fffaf0" />
+              </linearGradient>
+              <radialGradient id={`${bandGradientId}-sink`}>
+                <stop offset="0%" stopColor="#fffdf6" />
+                <stop offset="35%" stopColor="#ffe9b0" />
+                <stop offset="100%" stopColor="rgba(255, 214, 120, 0)" />
+              </radialGradient>
+            </defs>
+            <path className="summon-plasma-under" d={buildBandPath(2.3)} fill={`url(#${bandGradientId})`} opacity={0.16 + power * 0.2} />
+            <path className="summon-plasma-band" d={buildBandPath(1)} fill={`url(#${bandGradientId})`} opacity={0.38 + power * 0.5} />
+            <path className="summon-plasma-core" d={buildBandPath(0.42)} fill={`url(#${bandGradientId})`} opacity={0.5 + power * 0.45} />
+            <g className="summon-source-drain" transform={`translate(${target.x} ${target.y}) rotate(${Math.atan2(dy, dx) * 180 / Math.PI}) scale(${1 + power * 0.5} 1)`}>
               <path className="summon-source-tear tear-a" d={`M ${-18 + power * 4} -10 C 5 ${-28 - power * 8}, ${42 + power * 18} -14, ${72 + power * 22} -2 C ${41 + power * 13} ${14 + power * 5}, 8 ${19 + power * 7}, ${-18 + power * 4} 8 Z`} />
               <path className="summon-source-tear tear-b" d={`M ${18 + power * 8} -21 C ${42 + power * 13} -32, ${74 + power * 20} -24, ${96 + power * 22} -12 C ${67 + power * 14} -3, ${39 + power * 12} -5, ${18 + power * 8} -21 Z`} />
               <path className="summon-source-tear tear-c" d={`M ${10 + power * 7} 15 C ${43 + power * 14} 3, ${76 + power * 21} 12, ${104 + power * 24} 26 C ${64 + power * 16} 36, ${31 + power * 12} 33, ${10 + power * 7} 15 Z`} />
@@ -371,11 +423,12 @@ function HandEnergyOverlay({
             {Array.from({ length: 84 }).map((_, index) => {
               const speed = 0.24 + (index % 11) * 0.037 + power * 0.18
               const t = (summonFlowTime * speed + index * 0.047 + handIndex * 0.13) % 1
-              const point = sample(t)
-              const next = sample(Math.min(1, t + 0.025 + t * 0.082), index)
+              const point = hugBand(sample(t), t, 0.55)
+              const next = hugBand(sample(Math.min(1, t + 0.025 + t * 0.082), index), Math.min(1, t + 0.025 + t * 0.082), 0.55)
               const stretch = 0.42 + Math.pow(t, 2.3) * 5.2
               const brightness = 0.28 + t * 0.68 + power * 0.22
               const width = Math.max(0.42, 0.62 + Math.pow(t, 2.1) * 3.05 - (index % 4) * 0.18)
+              const merge = t > 0.93 ? Math.max(0, (1 - t) / 0.07) : 1
               return (
                 <line
                   key={index}
@@ -384,25 +437,42 @@ function HandEnergyOverlay({
                   y1={point.y - (next.y - point.y) * stretch}
                   x2={next.x}
                   y2={next.y}
+                  style={{ stroke: flowColor(t) }}
                   strokeWidth={width}
-                  opacity={Math.min(1, brightness)}
+                  opacity={Math.min(1, brightness) * merge}
                 />
               )
             })}
-            {Array.from({ length: 58 }).map((_, index) => {
-              const t = (summonFlowTime * (0.28 + (index % 9) * 0.052 + power * 0.26) + index * 0.071) % 1
-              const { x, y } = sample(t, index)
+            {Array.from({ length: 46 }).map((_, index) => {
+              const t = (summonFlowTime * (0.3 + (index % 9) * 0.045 + power * 0.3) + index * 0.061) % 1
+              const point = hugBand(sample(t, index), t, 0.7)
+              const next = hugBand(sample(Math.min(1, t + 0.02 + t * 0.1), index), Math.min(1, t + 0.02 + t * 0.1), 0.7)
+              const stretch = 0.6 + Math.pow(t, 2.2) * 4.6
+              const fadeIn = Math.min(1, t / 0.05)
+              const merge = t > 0.9 ? Math.max(0, (1 - t) / 0.1) : 1
+              const width = Math.max(0.5, (index % 6 === 0 ? 3.4 : 2.2) * (1 - t * 0.45))
               return (
-                <circle
-                  key={index}
-                  className={`summon-absorb-particle ${index % 6 === 0 ? 'chunk' : ''}`}
-                  cx={x}
-                  cy={y}
-                  r={mix(2.2, index % 6 === 0 ? 8.6 : 5.3, t)}
-                  opacity={Math.min(1, 0.38 + t * 0.58 + power * 0.18)}
+                <line
+                  key={`mote-${index}`}
+                  className="summon-absorb-mote"
+                  x1={point.x - (next.x - point.x) * stretch}
+                  y1={point.y - (next.y - point.y) * stretch}
+                  x2={next.x}
+                  y2={next.y}
+                  style={{ stroke: flowColor(t) }}
+                  strokeWidth={width}
+                  opacity={fadeIn * merge * Math.min(1, 0.4 + t * 0.55 + power * 0.2)}
                 />
               )
             })}
+            <circle
+              className="summon-sink-glow"
+              cx={hand.point.x}
+              cy={hand.point.y}
+              r={16 + power * 14 + Math.sin(summonFlowTime * 26) * 2.5}
+              fill={`url(#${bandGradientId}-sink)`}
+              opacity={0.55 + power * 0.4}
+            />
           </g>
         )
       })}
