@@ -762,7 +762,7 @@ const createStarFlareTexture = () => {
 type CelestialPalette = { core: number; glow: number; halo: number; particle: number }
 type CelestialKind = 'planet' | 'moon' | 'gas' | 'ice' | 'star'
 
-const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, seed: number, width = 512, height = 256) => {
+const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, seed: number, width = 512, height = 256, coarse = false) => {
   const S = width / 512
   const canvas = document.createElement('canvas')
   canvas.width = width
@@ -810,23 +810,27 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
 
   if (kind === 'planet' || kind === 'moon') {
     bodyGradient(0.22, 0.24, 0.16)
+    // Coarse variant (summon stars): features are painted fewer, larger and
+    // stronger so they survive minification at gameplay distance, where a
+    // star is only ~50-110 px across. The default path (main-graph nodes)
+    // keeps the original fine detail and identical rand() consumption.
     // Continents / terrain masses: soft mottling in both maps.
-    for (let index = 0; index < 34; index += 1) {
+    for (let index = 0; index < (coarse ? 16 : 34); index += 1) {
       const x = rand() * width
       const y = height * 0.14 + rand() * height * 0.72
-      const radius = (16 + rand() * 74) * S
+      const radius = (16 + rand() * 74) * S * (coarse ? 1.8 : 1)
       const lighten = rand() > 0.44
       const tint = lighten ? glow.clone().lerp(halo, 0.35) : core.clone().multiplyScalar(0.5)
-      blob(ctx, x, y, radius, toRgba(tint, 0.1 + rand() * 0.16))
+      blob(ctx, x, y, radius, toRgba(tint, coarse ? 0.2 + rand() * 0.22 : 0.1 + rand() * 0.16))
       const shade = lighten ? 178 + Math.floor(rand() * 56) : 46 + Math.floor(rand() * 40)
-      blob(bumpCtx, x, y, radius, `rgba(${shade}, ${shade}, ${shade}, ${0.22 + rand() * 0.24})`)
+      blob(bumpCtx, x, y, radius, `rgba(${shade}, ${shade}, ${shade}, ${coarse ? 0.3 + rand() * 0.28 : 0.22 + rand() * 0.24})`)
       if (x < radius) {
-        blob(ctx, x + width, y, radius, toRgba(tint, 0.08))
-        blob(bumpCtx, x + width, y, radius, `rgba(${shade}, ${shade}, ${shade}, 0.2)`)
+        blob(ctx, x + width, y, radius, toRgba(tint, coarse ? 0.14 : 0.08))
+        blob(bumpCtx, x + width, y, radius, `rgba(${shade}, ${shade}, ${shade}, ${coarse ? 0.3 : 0.2})`)
       }
       if (x > width - radius) {
-        blob(ctx, x - width, y, radius, toRgba(tint, 0.08))
-        blob(bumpCtx, x - width, y, radius, `rgba(${shade}, ${shade}, ${shade}, 0.2)`)
+        blob(ctx, x - width, y, radius, toRgba(tint, coarse ? 0.14 : 0.08))
+        blob(bumpCtx, x - width, y, radius, `rgba(${shade}, ${shade}, ${shade}, ${coarse ? 0.3 : 0.2})`)
       }
     }
     // Landmass clusters: overlapping blobs form defined continents.
@@ -838,30 +842,30 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
       const shade = lighten ? 196 : 34
       const blobs = 6 + Math.floor(rand() * 5)
       for (let index = 0; index < blobs; index += 1) {
-        const x = cx + (rand() - 0.5) * 150 * S
-        const y = cy + (rand() - 0.5) * 64 * S
-        const radius = (14 + rand() * 32) * S
-        blob(ctx, x, y, radius, toRgba(tint, 0.16 + rand() * 0.15))
-        blob(bumpCtx, x, y, radius, `rgba(${shade}, ${shade}, ${shade}, ${0.3 + rand() * 0.22})`)
+        const x = cx + (rand() - 0.5) * 150 * S * (coarse ? 1.25 : 1)
+        const y = cy + (rand() - 0.5) * 64 * S * (coarse ? 1.2 : 1)
+        const radius = (14 + rand() * 32) * S * (coarse ? 1.7 : 1)
+        blob(ctx, x, y, radius, toRgba(tint, coarse ? 0.26 + rand() * 0.19 : 0.16 + rand() * 0.15))
+        blob(bumpCtx, x, y, radius, `rgba(${shade}, ${shade}, ${shade}, ${coarse ? 0.38 + rand() * 0.24 : 0.3 + rand() * 0.22})`)
       }
     }
     // Large crater basins.
-    for (let index = 0; index < 15; index += 1) {
+    for (let index = 0; index < (coarse ? 12 : 15); index += 1) {
       const x = rand() * width
       const y = height * 0.1 + rand() * height * 0.8
-      const radius = (9 + rand() * 17) * S
+      const radius = (9 + rand() * 17) * S * (coarse ? 1.9 : 1)
       ctx.beginPath()
       ctx.arc(x, y, radius, 0, Math.PI * 2)
-      ctx.fillStyle = `rgba(0, 0, 0, ${0.2 + rand() * 0.14})`
+      ctx.fillStyle = `rgba(0, 0, 0, ${coarse ? 0.3 + rand() * 0.16 : 0.2 + rand() * 0.14})`
       ctx.fill()
       ctx.beginPath()
       ctx.arc(x, y, radius, 0, Math.PI * 2)
-      ctx.strokeStyle = toRgba(halo, 0.16 + rand() * 0.14)
+      ctx.strokeStyle = toRgba(halo, coarse ? 0.24 + rand() * 0.16 : 0.16 + rand() * 0.14)
       ctx.lineWidth = Math.max(1, radius * 0.16)
       ctx.stroke()
       ctx.beginPath()
       ctx.arc(x, y, radius * 0.94, Math.PI * 0.85, Math.PI * 1.75)
-      ctx.strokeStyle = toRgba(halo, 0.2 + rand() * 0.16)
+      ctx.strokeStyle = toRgba(halo, coarse ? 0.28 + rand() * 0.16 : 0.2 + rand() * 0.16)
       ctx.lineWidth = Math.max(1, radius * 0.2)
       ctx.stroke()
       const bowl = bumpCtx.createRadialGradient(x, y, 0, x, y, radius)
@@ -873,13 +877,13 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
       bumpCtx.fillRect(x - radius, y - radius, radius * 2, radius * 2)
     }
     // Crater field.
-    for (let index = 0; index < 150; index += 1) {
+    for (let index = 0; index < (coarse ? 70 : 150); index += 1) {
       const x = rand() * width
       const y = height * 0.08 + rand() * height * 0.84
-      const radius = (1.4 + rand() * rand() * 6.2) * S
+      const radius = coarse ? (2.6 + rand() * rand() * 11) * S : (1.4 + rand() * rand() * 6.2) * S
       ctx.beginPath()
       ctx.arc(x, y, radius, 0, Math.PI * 2)
-      ctx.fillStyle = `rgba(0, 0, 0, ${0.16 + rand() * 0.16})`
+      ctx.fillStyle = `rgba(0, 0, 0, ${coarse ? 0.2 + rand() * 0.16 : 0.16 + rand() * 0.16})`
       ctx.fill()
       ctx.beginPath()
       ctx.arc(x, y, radius, Math.PI * 0.9, Math.PI * 1.7)
@@ -895,10 +899,10 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
       bumpCtx.fillRect(x - radius, y - radius, radius * 2, radius * 2)
     }
     // Rocky micro-grain.
-    for (let index = 0; index < 2600; index += 1) {
+    for (let index = 0; index < (coarse ? 700 : 2600); index += 1) {
       const x = rand() * width
       const y = rand() * height
-      const radius = (0.5 + rand() * 1.3) * S
+      const radius = coarse ? (0.8 + rand() * 1.8) * S : (0.5 + rand() * 1.3) * S
       const light = rand() > 0.5
       ctx.beginPath()
       ctx.arc(x, y, radius, 0, Math.PI * 2)
@@ -913,12 +917,12 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
     if (kind === 'planet') {
       // Cloud wisps: thin stretched veils, almost no relief.
       ctx.globalCompositeOperation = 'screen'
-      for (let index = 0; index < 15; index += 1) {
+      for (let index = 0; index < (coarse ? 11 : 15); index += 1) {
         const x = rand() * width
         const y = height * 0.12 + rand() * height * 0.76
-        const length = (40 + rand() * 130) * S
+        const length = (40 + rand() * 130) * S * (coarse ? 1.25 : 1)
         const gradient = ctx.createRadialGradient(x, y, 0, x, y, length)
-        gradient.addColorStop(0, toRgba(halo, 0.05 + rand() * 0.06))
+        gradient.addColorStop(0, toRgba(halo, coarse ? 0.09 + rand() * 0.08 : 0.05 + rand() * 0.06))
         gradient.addColorStop(1, 'rgba(0, 0, 0, 0)')
         ctx.save()
         ctx.translate(x, y)
@@ -1087,8 +1091,14 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
   return { map, bumpMap }
 }
 
-const createSummonCelestialTexture = (palette: CelestialPalette, seed: number) =>
-  createCelestialSurface('planet', palette, seed, 1024, 512)
+const createSummonCelestialTexture = (palette: CelestialPalette, seed: number) => {
+  const surface = createCelestialSurface('planet', palette, seed, 1024, 512, true)
+  // Mipmaps average the large terrain features into readable tones at
+  // gameplay distance instead of letting them dissolve into sampling noise.
+  surface.map.minFilter = THREE.LinearMipmapLinearFilter
+  surface.bumpMap.minFilter = THREE.LinearMipmapLinearFilter
+  return surface
+}
 
 const seedFromString = (value: string) => {
   let hash = 2166136261
@@ -3817,7 +3827,7 @@ export default function KnowledgeGraph3D({
       const coreMaterial = new THREE.MeshStandardMaterial({
         map: surfaceTexture.map,
         bumpMap: surfaceTexture.bumpMap,
-        bumpScale: 0.9,
+        bumpScale: 1.7,
         color: inactive ? coreColor : 0xffffff,
         emissive: glowColor,
         emissiveIntensity: coreEmissiveIntensity,
@@ -3831,18 +3841,23 @@ export default function KnowledgeGraph3D({
         shader.fragmentShader = shader.fragmentShader.replace(
           '#include <normal_fragment_maps>',
           `#include <normal_fragment_maps>
-          // This keeps the planet's day side and terminator readable in every camera angle.
+          // Strong day/night shaping: a narrow terminator band and a deep
+          // night side give the sphere readable volume at any distance,
+          // not just up close.
           float summonLight = dot(normalize(normal), normalize(vec3(-0.46, 0.58, 0.72)));
-          float summonDay = smoothstep(-0.5, 0.62, summonLight);
-          diffuseColor.rgb *= mix(vec3(0.2, 0.22, 0.3), vec3(1.12, 1.1, 1.05), summonDay);`,
+          float summonDay = smoothstep(-0.3, 0.48, summonLight);
+          diffuseColor.rgb *= mix(vec3(0.1, 0.11, 0.17), vec3(1.2, 1.17, 1.1), summonDay);`,
         )
         shader.fragmentShader = shader.fragmentShader.replace(
           '#include <emissivemap_fragment>',
           `#include <emissivemap_fragment>
           // The state emissive is modulated by the terrain albedo so the
           // surface relief stays readable instead of being veiled by a
-          // flat glow (state colors and intensities themselves unchanged).
+          // flat glow (state colors and intensities themselves unchanged),
+          // and by the day factor so the night side sinks instead of
+          // glowing as a flat disc.
           totalEmissiveRadiance *= 0.5 + 0.62 * dot(diffuseColor.rgb, vec3(0.3333));
+          totalEmissiveRadiance *= mix(0.35, 1.0, summonDay);
           float summonRim = pow(1.0 - clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0), 4.15);
           float summonTranslucency = pow(1.0 - abs(summonLight), 2.4);
           totalEmissiveRadiance += vec3(${rimColor.r.toFixed(4)}, ${rimColor.g.toFixed(4)}, ${rimColor.b.toFixed(4)}) * (summonRim * 0.13 + summonTranslucency * 0.04);`,
@@ -3865,17 +3880,20 @@ export default function KnowledgeGraph3D({
       )
       atmosphere.userData = { role: 'atmosphereShell' }
       root.add(atmosphere)
+      // Idle stars keep a much fainter, tighter aura so the solid body
+      // leads; selected / armed / holding keep their established presence.
+      const auraOpacity = inactive ? 0.1 : holding ? 0.46 : armed ? 0.38 : isSelected ? 0.24 : 0.12
       const aura = new THREE.Sprite(new THREE.SpriteMaterial({
         map: softDiscTexture,
         color: haloColor,
-        opacity: inactive ? 0.1 : holding ? 0.46 : armed ? 0.38 : 0.24,
+        opacity: auraOpacity,
         transparent: true,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       }))
-      const auraScale = size * (inactive ? 1.9 : holding ? 3.4 : armed ? 3.15 : 2.32)
+      const auraScale = size * (inactive ? 1.9 : holding ? 3.4 : armed ? 3.15 : isSelected ? 2.32 : 1.85)
       aura.scale.setScalar(auraScale)
-      aura.userData = { role: 'celestialAura', baseScale: auraScale, baseOpacity: inactive ? 0.1 : holding ? 0.46 : armed ? 0.38 : 0.24 }
+      aura.userData = { role: 'celestialAura', baseScale: auraScale, baseOpacity: auraOpacity }
       root.add(aura)
       if (isSelected) {
         const energyCorona = new THREE.Sprite(new THREE.SpriteMaterial({
