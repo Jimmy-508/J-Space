@@ -3026,6 +3026,10 @@ export default function KnowledgeGraph3D({
     backgroundTimeOriginRef.current = performance.now() * 0.001
 
     const labelWorld = new THREE.Vector3()
+    const labelAnchorWorld = new THREE.Vector3()
+    const labelCamForward = new THREE.Vector3()
+    const labelRay = new THREE.Vector3()
+    const labelWorldScale = new THREE.Vector3()
     const tidalScratch = new THREE.Vector3()
     const tidalLocal = new THREE.Vector3()
     const tidalQuat = new THREE.Quaternion()
@@ -3953,6 +3957,33 @@ export default function KnowledgeGraph3D({
             labelCameraDirection,
             (label.userData.nodeRadius ?? 0.36) * 1.12 * nodeMesh.scale.x + 0.02,
           )
+          // Own-body depth guard (block-hunt verdict): the sprite plane
+          // is perpendicular to the camera FORWARD axis, but the anchor
+          // rides the node->camera axis. Off-axis, the plane's edge-side
+          // wing tilts back across the body's front hemisphere and the
+          // depth test carves a circular bite out of the glyphs on that
+          // side - the recurring "colour block" over characters near the
+          // screen edges (isolation: bite identical with the reflection
+          // pool off; glyph whole with label depthTest off or with body
+          // depthWrite off). Guarantee instead of tuning: pull the
+          // anchor toward the camera along its own ray - screen position
+          // unchanged - until the whole sprite plane is nearer than the
+          // body's nearest view depth, so a node's OWN body can never
+          // cull its label at any angle or distance. Nearer NEIGHBOUR
+          // bodies still occlude: cross-node occlusion is untouched.
+          label.updateWorldMatrix(true, false)
+          labelAnchorWorld.setFromMatrixPosition(label.matrixWorld)
+          camera.getWorldDirection(labelCamForward)
+          labelRay.copy(labelAnchorWorld).sub(camera.position)
+          const labelViewDepth = labelRay.dot(labelCamForward)
+          const nodeViewDepth = labelRay.copy(labelWorld).sub(camera.position).dot(labelCamForward)
+          const worldRadius = (label.userData.nodeRadius ?? 0.36) * nodeMesh.getWorldScale(labelWorldScale).x
+          const maxLabelDepth = nodeViewDepth - worldRadius - 0.03
+          if (maxLabelDepth > 0 && labelViewDepth > maxLabelDepth) {
+            labelRay.copy(labelAnchorWorld).sub(camera.position)
+            labelAnchorWorld.copy(camera.position).addScaledVector(labelRay, maxLabelDepth / labelViewDepth)
+            label.position.copy(group.worldToLocal(labelAnchorWorld))
+          }
           label.scale.set(
             (label.userData.baseWidth ?? 1) * depthScale * clusterBoost * priorityBoost,
             (label.userData.baseHeight ?? 0.5) * depthScale * clusterBoost * priorityBoost,
