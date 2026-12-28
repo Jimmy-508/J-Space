@@ -1100,6 +1100,114 @@ const createSummonCelestialTexture = (palette: CelestialPalette, seed: number) =
   return surface
 }
 
+// The home-graph summon node is a one-of-one star: it gets its own surface
+// painter (dense gold convection granulation, bright faculae patches, dark
+// lanes, a few near-white active knots) that no other node shares. Built
+// once and cached for the app's lifetime - there is only ever one of it.
+let summonNodeSurfaceCache: { map: THREE.Texture; bumpMap: THREE.Texture } | null = null
+const getSummonNodeSurface = () => {
+  if (summonNodeSurfaceCache) return summonNodeSurfaceCache
+  const width = 1024
+  const height = 512
+  const S = width / 512
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const bumpCanvas = document.createElement('canvas')
+  bumpCanvas.width = width
+  bumpCanvas.height = height
+  const ctx = canvas.getContext('2d')
+  const bumpCtx = bumpCanvas.getContext('2d')
+  if (!ctx || !bumpCtx) {
+    const fallback = new THREE.CanvasTexture(canvas)
+    summonNodeSurfaceCache = { map: fallback, bumpMap: fallback }
+    return summonNodeSurfaceCache
+  }
+  let rngState = 0x9e3779b9
+  const rand = () => {
+    rngState = (rngState + 0x6d2b79f5) >>> 0
+    let t = rngState
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+  const core = new THREE.Color(0xc9962e)
+  const glow = new THREE.Color(0xf2c96d)
+  const halo = new THREE.Color(0xffe9a8)
+  const toRgba = (color: THREE.Color, alpha: number) => `rgba(${Math.round(color.r * 255)}, ${Math.round(color.g * 255)}, ${Math.round(color.b * 255)}, ${alpha})`
+  const blob = (target: CanvasRenderingContext2D, x: number, y: number, radius: number, style: string) => {
+    const gradient = target.createRadialGradient(x, y, 0, x, y, radius)
+    gradient.addColorStop(0, style)
+    gradient.addColorStop(1, 'rgba(0, 0, 0, 0)')
+    target.fillStyle = gradient
+    target.fillRect(x - radius, y - radius, radius * 2, radius * 2)
+  }
+  const base = ctx.createLinearGradient(0, 0, 0, height)
+  base.addColorStop(0, toRgba(glow.clone().lerp(halo, 0.3), 1))
+  base.addColorStop(0.5, toRgba(glow.clone().lerp(new THREE.Color(0xffffff), 0.22), 1))
+  base.addColorStop(1, toRgba(core.clone().lerp(glow, 0.45), 1))
+  ctx.fillStyle = base
+  ctx.fillRect(0, 0, width, height)
+  bumpCtx.fillStyle = 'rgb(128, 128, 128)'
+  bumpCtx.fillRect(0, 0, width, height)
+  // Large bright faculae patches.
+  for (let index = 0; index < 16; index += 1) {
+    const x = rand() * width
+    const y = rand() * height
+    const radius = (40 + rand() * 70) * S
+    blob(ctx, x, y, radius, toRgba(halo, 0.1 + rand() * 0.1))
+    if (x < radius) blob(ctx, x + width, y, radius, toRgba(halo, 0.08))
+    if (x > width - radius) blob(ctx, x - width, y, radius, toRgba(halo, 0.08))
+  }
+  // Dark elongated lanes between convection cells.
+  for (let index = 0; index < 12; index += 1) {
+    const x = rand() * width
+    const y = rand() * height
+    const radius = (30 + rand() * 55) * S
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.scale(1, 0.32)
+    ctx.translate(-x, -y)
+    blob(ctx, x, y, radius, toRgba(core.clone().multiplyScalar(0.55), 0.1 + rand() * 0.07))
+    ctx.restore()
+  }
+  // Dense convection granulation - the "rich" in this star's skin.
+  for (let index = 0; index < 9000; index += 1) {
+    const x = rand() * width
+    const y = rand() * height
+    const radius = (0.6 + rand() * 2.4) * S
+    const bright = rand() > 0.4
+    ctx.beginPath()
+    ctx.arc(x, y, radius, 0, Math.PI * 2)
+    ctx.fillStyle = bright ? `rgba(255, 246, 214, ${0.1 + rand() * 0.26})` : toRgba(core.clone().multiplyScalar(0.6), 0.08 + rand() * 0.17)
+    ctx.fill()
+    const shade = bright ? 218 : 66
+    bumpCtx.beginPath()
+    bumpCtx.arc(x, y, radius, 0, Math.PI * 2)
+    bumpCtx.fillStyle = `rgba(${shade}, ${shade}, ${shade}, ${0.2 + rand() * 0.28})`
+    bumpCtx.fill()
+  }
+  // Near-white active knots - small, sparse, unmistakable.
+  for (let index = 0; index < 5; index += 1) {
+    const x = rand() * width
+    const y = height * 0.2 + rand() * height * 0.6
+    const radius = (6 + rand() * 7) * S
+    blob(ctx, x, y, radius, 'rgba(255, 252, 238, 0.5)')
+    blob(bumpCtx, x, y, radius, 'rgba(235, 235, 235, 0.5)')
+  }
+  const map = new THREE.CanvasTexture(canvas)
+  map.minFilter = THREE.LinearMipmapLinearFilter
+  map.magFilter = THREE.LinearFilter
+  map.colorSpace = THREE.SRGBColorSpace
+  map.wrapS = THREE.RepeatWrapping
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas)
+  bumpMap.minFilter = THREE.LinearMipmapLinearFilter
+  bumpMap.magFilter = THREE.LinearFilter
+  bumpMap.wrapS = THREE.RepeatWrapping
+  summonNodeSurfaceCache = { map, bumpMap }
+  return summonNodeSurfaceCache
+}
+
 const seedFromString = (value: string) => {
   let hash = 2166136261
   for (let index = 0; index < value.length; index += 1) {
@@ -1160,6 +1268,49 @@ const createGasGiantRingTexture = () => {
   }
   const texture = new THREE.CanvasTexture(canvas)
   texture.minFilter = THREE.LinearFilter
+  return texture
+}
+
+// Speckled dust annulus for the summon node's orbit ring: hundreds of tiny
+// motes (plus a few larger pebbles) in the ring band, no continuous fill -
+// it should read as orbiting dust, not a solid disc.
+const createSummonDustRingTexture = () => {
+  const canvas = document.createElement('canvas')
+  canvas.width = 256
+  canvas.height = 256
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return new THREE.CanvasTexture(canvas)
+  ctx.clearRect(0, 0, 256, 256)
+  let rngState = 0x51ab3f77
+  const rand = () => {
+    rngState = (rngState + 0x6d2b79f5) >>> 0
+    let t = rngState
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+  // Faint continuous band so the ring survives at full-graph distance.
+  for (let radius = 95; radius < 126; radius += 1) {
+    const t = (radius - 95) / 31
+    ctx.beginPath()
+    ctx.arc(128, 128, radius, 0, Math.PI * 2)
+    ctx.strokeStyle = `rgba(255, 255, 255, ${(0.028 + Math.sin(t * Math.PI) * 0.05).toFixed(3)})`
+    ctx.lineWidth = 1
+    ctx.stroke()
+  }
+  for (let index = 0; index < 1150; index += 1) {
+    const angle = rand() * Math.PI * 2
+    const radius = 96 + rand() * 29
+    const x = 128 + Math.cos(angle) * radius
+    const y = 128 + Math.sin(angle) * radius
+    const size = index % 41 === 0 ? 1.6 + rand() * 1.1 : 0.4 + rand() * 1.1
+    ctx.beginPath()
+    ctx.arc(x, y, size, 0, Math.PI * 2)
+    ctx.fillStyle = `rgba(255, 255, 255, ${0.16 + rand() * 0.6})`
+    ctx.fill()
+  }
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.minFilter = THREE.LinearMipmapLinearFilter
   return texture
 }
 
@@ -1595,6 +1746,7 @@ export default function KnowledgeGraph3D({
     [],
   )
   const gasGiantRingTexture = useMemo(() => createGasGiantRingTexture(), [])
+  const summonDustRingTexture = useMemo(() => createSummonDustRingTexture(), [])
   // Node body surfaces are generated once per node id and cached across
   // rebuilds (the node effect rebuilds on every selection change, and
   // re-painting 28-100 canvases per click would jank). Cost per node is
@@ -3513,11 +3665,18 @@ export default function KnowledgeGraph3D({
       const geometry = new THREE.SphereGeometry(nodeRadius, isCluster || hasContent ? 48 : 36, isCluster || hasContent ? 32 : 24)
       // Celestial bodies: every non-summon node gets a seeded procedural
       // surface for its type (topic=star, project=planet, resource=moon,
-      // website=gas giant, file=ice world). The summon node keeps its
-      // legacy gold-orb material untouched.
+      // website=gas giant, file=ice world). The summon node gets its own
+      // one-of-one granulated gold surface (see getSummonNodeSurface).
       const celestialKind = isSummonNode ? undefined : nodeCelestialKind(node.type)
       const surface = celestialKind ? getNodeCelestialSurface(node, celestialKind) : undefined
-      const materialParams: THREE.MeshStandardMaterialParameters = celestialKind === 'star'
+      const summonSurface = isSummonNode ? getSummonNodeSurface() : undefined
+      const materialParams: THREE.MeshStandardMaterialParameters = isSummonNode
+        ? {
+            color: 0xffffff, map: summonSurface?.map, bumpMap: summonSurface?.bumpMap, bumpScale: 0.3,
+            emissive: summonNodeColors.core, emissiveMap: summonSurface?.map, emissiveIntensity: 0.62,
+            roughness: 0.95, metalness: 0,
+          }
+        : celestialKind === 'star'
         ? {
             color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.3,
             emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: isCluster ? 0.85 : 0.5,
@@ -3559,8 +3718,8 @@ export default function KnowledgeGraph3D({
       // Per-kind sheen + body solidity for the reflection patch below:
       // legacy orbs stay ethereal (centre alpha 0.24), celestial bodies
       // are solid worlds with a subtler glancing sheen.
-      const reflectionStrength = celestialKind === 'star' ? 0.1 : celestialKind === 'ice' ? 0.3 : celestialKind ? 0.16 : 0.36
-      const centerAlpha = celestialKind === 'star' ? 0.94 : celestialKind ? 0.97 : 0.24
+      const reflectionStrength = isSummonNode ? 0.1 : celestialKind === 'star' ? 0.1 : celestialKind === 'ice' ? 0.3 : celestialKind ? 0.16 : 0.36
+      const centerAlpha = isSummonNode ? 0.94 : celestialKind === 'star' ? 0.94 : celestialKind ? 0.97 : 0.24
       const edgeAlpha = celestialKind ? 1 : 0.9
       const nodeReflectionTime = { value: 0 }
       material.userData.nodeReflectionTime = nodeReflectionTime
@@ -3594,7 +3753,7 @@ export default function KnowledgeGraph3D({
             #include <opaque_fragment>`,
         )
       }
-      material.customProgramCacheKey = () => `node-body-v3-${celestialKind ?? 'legacy'}`
+      material.customProgramCacheKey = () => `node-body-v3-${isSummonNode ? 'summon' : celestialKind ?? 'legacy'}`
       const mesh = new THREE.Mesh(geometry, material)
       mesh.position.copy(layout.get(node.id) ?? new THREE.Vector3())
       const spinSeed = seedFromString(`${node.id}:spin`)
@@ -3602,7 +3761,7 @@ export default function KnowledgeGraph3D({
         node,
         basePosition: mesh.position.clone(),
         baseVisualScale: 1,
-        spinSpeed: isSummonNode ? 0 : (0.02 + spinSeed * 0.035) * (spinSeed > 0.5 ? 1 : -1),
+        spinSpeed: isSummonNode ? 0.016 : (0.02 + spinSeed * 0.035) * (spinSeed > 0.5 ? 1 : -1),
         spinPhase: spinSeed * Math.PI * 2,
       }
       mesh.rotation.y = spinSeed * Math.PI * 2
@@ -3733,19 +3892,53 @@ export default function KnowledgeGraph3D({
         group.add(starGlow)
       }
       if (isSummonNode) {
-        const summonHalo = new THREE.Sprite(new THREE.SpriteMaterial({
+        // Layered corona: two soft-disc shells breathing at different
+        // rates (inner faster/brighter, outer slower/wider) so the summon
+        // star visibly pulses like nothing else on the graph.
+        const summonCoronaInner = new THREE.Sprite(new THREE.SpriteMaterial({
           map: softDiscTexture,
-          color: summonNodeColors.outerGlow,
-          opacity: 0.18,
+          color: summonNodeColors.core,
+          opacity: 0.16,
           transparent: true,
           blending: THREE.AdditiveBlending,
           depthWrite: false,
         }))
-        summonHalo.position.copy(mesh.position)
-        summonHalo.scale.setScalar(1.72)
-        summonHalo.userData = { nodeId: node.id, baseOpacity: 0.15, opacityRange: 0.045, speed: 0.34, faceCamera: true, distanceAware: true }
-        coreEffectsRef.current.push(summonHalo)
-        group.add(summonHalo)
+        summonCoronaInner.position.copy(mesh.position)
+        summonCoronaInner.scale.setScalar(nodeRadius * 3.4)
+        summonCoronaInner.userData = { nodeId: node.id, baseOpacity: 0.15, opacityRange: 0.055, speed: 0.55, faceCamera: true, distanceAware: true }
+        coreEffectsRef.current.push(summonCoronaInner)
+        group.add(summonCoronaInner)
+        const summonCoronaOuter = new THREE.Sprite(new THREE.SpriteMaterial({
+          map: softDiscTexture,
+          color: summonNodeColors.outerGlow,
+          opacity: 0.08,
+          transparent: true,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        }))
+        summonCoronaOuter.position.copy(mesh.position)
+        summonCoronaOuter.scale.setScalar(nodeRadius * 5.4)
+        summonCoronaOuter.userData = { nodeId: node.id, baseOpacity: 0.07, opacityRange: 0.03, speed: 0.21, faceCamera: true, distanceAware: true }
+        coreEffectsRef.current.push(summonCoronaOuter)
+        group.add(summonCoronaOuter)
+        // One fine orbit dust ring - speckled motes, not a solid band.
+        const summonDustRing = new THREE.Mesh(
+          new THREE.RingGeometry(0.78, 1.06, 96),
+          new THREE.MeshBasicMaterial({
+            map: summonDustRingTexture,
+            color: summonNodeColors.core,
+            transparent: true,
+            opacity: 0.4,
+            side: THREE.DoubleSide,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          }),
+        )
+        summonDustRing.position.copy(mesh.position)
+        summonDustRing.rotation.set(0.92, 0.24, 0.18)
+        summonDustRing.userData = { nodeId: node.id, baseOpacity: 0.3, opacityRange: 0.05, speed: 0.34, spin: 0.0016 }
+        coreEffectsRef.current.push(summonDustRing)
+        group.add(summonDustRing)
         ;[
           { radius: 0.74, width: 0.022, rotation: [0.92, 0.24, 0.18], speed: 0.0012, opacity: 0.2 },
           { radius: 0.88, width: 0.014, rotation: [1.18, -0.42, 0.62], speed: -0.0008, opacity: 0.13 },
