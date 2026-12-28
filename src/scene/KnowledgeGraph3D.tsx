@@ -1829,6 +1829,144 @@ const createSummonDustRingTexture = () => {
 // palette's halo color, brightest at the silhouette edge, gone at the disc
 // centre. Uses the same alpha-preserving additive blending as the summon
 // black-hole glow materials (see the note at summonBlackHoleParams).
+// Stardust halo layer (Meta/Dots-style luminous dust): every celestial
+// body carries a small cloud of soft round dust motes in its own colour
+// - clumped, varied in size and brightness, drifting slowly in the
+// vertex shader. GPU-only: positions are static attributes, ALL motion
+// (swirl, breathing, twinkle) is computed from the time uniform, so the
+// CPU cost per frame is one uniform push per material. NO cross / plus
+// sparkles and no uniform sugar-sprinkle: particles cluster around a
+// few seeded clump centres with individual sizes, speeds and phases.
+//
+// Performance budget: three density tiers cap the TOTAL mote count
+// (high 1.0 / mid 0.55 / low 0.22 of each body's rolled count, applied
+// in-shader via a per-particle rank attribute - zero rebuilds). The
+// governor in the render loop starts at MID, steps up only when frame
+// time has sustained headroom, and steps down the moment it degrades;
+// it adjusts ONLY this density - body brightness, colour and texture
+// quality are never traded for performance.
+const DUST_TIER_DENSITY = [0.22, 0.55, 1]
+const createBodyDust = (
+  radius: number,
+  colorHex: number,
+  seedKey: string,
+  registerMaterial: (material: THREE.ShaderMaterial) => void,
+  registerGeometry: (geometry: THREE.BufferGeometry) => void,
+) => {
+  let state = (Math.floor(seedFromString(seedKey) * 1e9) ^ 0x27d4eb2f) >>> 0
+  const rand = () => {
+    state = (state + 0x6d2b79f5) >>> 0
+    let t = state
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+  const count = Math.max(8, Math.min(30, Math.round(radius * 34)))
+  const clumps: THREE.Vector3[] = []
+  const clumpCount = 3 + Math.floor(rand() * 3)
+  for (let index = 0; index < clumpCount; index += 1) {
+    const theta = rand() * Math.PI * 2
+    const z = rand() * 2 - 1
+    const xy = Math.sqrt(1 - z * z)
+    const dist = radius * (1.3 + rand() * 0.65)
+    clumps.push(new THREE.Vector3(Math.cos(theta) * xy * dist, z * dist * 0.82, Math.sin(theta) * xy * dist))
+  }
+  const positions = new Float32Array(count * 3)
+  const colors = new Float32Array(count * 3)
+  const sizes = new Float32Array(count)
+  const phases = new Float32Array(count)
+  const speeds = new Float32Array(count)
+  const ranks = new Float32Array(count)
+  const axes = new Float32Array(count * 3)
+  const baseColor = new THREE.Color(colorHex)
+  const white = new THREE.Color(0xffffff)
+  for (let index = 0; index < count; index += 1) {
+    const clump = clumps[Math.floor(rand() * clumps.length)]
+    const spread = radius * (0.16 + rand() * 0.22)
+    const gauss = () => (rand() + rand() + rand() - 1.5) / 1.5
+    positions[index * 3] = clump.x + gauss() * spread
+    positions[index * 3 + 1] = clump.y + gauss() * spread * 0.82
+    positions[index * 3 + 2] = clump.z + gauss() * spread
+    const tint = baseColor.clone().lerp(white, rand() * 0.35)
+    colors[index * 3] = tint.r
+    colors[index * 3 + 1] = tint.g
+    colors[index * 3 + 2] = tint.b
+    sizes[index] = 0.1 + rand() * rand() * 0.3
+    phases[index] = rand() * Math.PI * 2
+    speeds[index] = (0.05 + rand() * 0.17) * (rand() > 0.5 ? 1 : -1)
+    ranks[index] = rand()
+    const theta = rand() * Math.PI * 2
+    const z = rand() * 2 - 1
+    const xy = Math.sqrt(1 - z * z)
+    axes[index * 3] = Math.cos(theta) * xy
+    axes[index * 3 + 1] = z
+    axes[index * 3 + 2] = Math.sin(theta) * xy
+  }
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+  geometry.setAttribute('aColor', new THREE.BufferAttribute(colors, 3))
+  geometry.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1))
+  geometry.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1))
+  geometry.setAttribute('aSpeed', new THREE.BufferAttribute(speeds, 1))
+  geometry.setAttribute('aRank', new THREE.BufferAttribute(ranks, 1))
+  geometry.setAttribute('aAxis', new THREE.BufferAttribute(axes, 3))
+  const material = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uDensity: { value: DUST_TIER_DENSITY[1] },
+      uOpacity: { value: 0.55 },
+      uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
+    },
+    vertexShader: `
+      attribute vec3 aColor;
+      attribute vec3 aAxis;
+      attribute float aSize;
+      attribute float aPhase;
+      attribute float aSpeed;
+      attribute float aRank;
+      uniform float uTime;
+      uniform float uDensity;
+      uniform float uPixelRatio;
+      varying vec3 vColor;
+      varying float vAlpha;
+      void main() {
+        vColor = aColor;
+        float angle = aSpeed * uTime + aPhase * 0.35;
+        float c = cos(angle);
+        float s = sin(angle);
+        vec3 p = position * c + cross(aAxis, position) * s + aAxis * dot(aAxis, position) * (1.0 - c);
+        p *= 1.0 + 0.05 * sin(uTime * 0.35 + aPhase * 3.1);
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        vAlpha = 0.62 + 0.38 * sin(uTime * (0.5 + abs(aSpeed) * 2.2) + aPhase * 5.0);
+        float on = step(aRank, uDensity);
+        gl_PointSize = on * aSize * uPixelRatio * (150.0 / max(0.1, -mv.z));
+        gl_Position = projectionMatrix * mv;
+        if (on < 0.5) gl_Position = vec4(0.0, 0.0, -10.0, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uOpacity;
+      varying vec3 vColor;
+      varying float vAlpha;
+      void main() {
+        float d = length(gl_PointCoord - 0.5) * 2.0;
+        float a = pow(smoothstep(1.0, 0.0, d), 1.8) * vAlpha * uOpacity;
+        gl_FragColor = vec4(vColor, a);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    depthTest: true,
+    blending: THREE.AdditiveBlending,
+  })
+  registerMaterial(material)
+  registerGeometry(geometry)
+  const points = new THREE.Points(geometry, material)
+  points.frustumCulled = false
+  points.renderOrder = 6
+  return points
+}
+
 const createSummonAtmosphereMaterial = (color: THREE.Color, strength: number) => new THREE.ShaderMaterial({
   uniforms: {
     uColor: { value: color },
@@ -2156,6 +2294,15 @@ export default function KnowledgeGraph3D({
   const selectedEffectsRef = useRef<THREE.Object3D[]>([])
   const contentMarkersRef = useRef<THREE.Object3D[]>([])
   const coreEffectsRef = useRef<THREE.Object3D[]>([])
+  // Stardust halo layer: material instances register per scene so the
+  // render loop can push the shared time / density uniforms; geometries
+  // register for explicit disposal on rebuild (disposeObject ignores
+  // THREE.Points). The governor owns the density tier state.
+  const graphDustMaterialsRef = useRef<THREE.ShaderMaterial[]>([])
+  const summonDustMaterialsRef = useRef<THREE.ShaderMaterial[]>([])
+  const graphDustGeometriesRef = useRef<THREE.BufferGeometry[]>([])
+  const summonDustGeometriesRef = useRef<THREE.BufferGeometry[]>([])
+  const dustGovernorRef = useRef({ tier: 1, density: DUST_TIER_DENSITY[1], emaMs: 16, lastEval: 0, goodStreak: 0, forcedTier: -1 })
   const labelSpritesRef = useRef<THREE.Sprite[]>([])
   const relatedHalosRef = useRef<THREE.Object3D[]>([])
   const dwellFeedbackRef = useRef<THREE.Mesh | null>(null)
@@ -2770,6 +2917,49 @@ export default function KnowledgeGraph3D({
       const deltaTimeMs = nowMs - lastFrameMs
       lastFrameMs = nowMs
       const time = nowMs * 0.001
+      // Stardust density governor: EMA frame time, evaluated every
+      // ~1.5s. Starts at MID; steps up only after two consecutive
+      // comfortable evaluations, steps down immediately when frame
+      // time degrades, and stays at LOW if it is still bad there. It
+      // adjusts ONLY the dust density - body brightness, colour and
+      // texture quality are never traded away.
+      const dustGovernor = dustGovernorRef.current
+      dustGovernor.emaMs = dustGovernor.emaMs * 0.95 + Math.min(deltaTimeMs, 100) * 0.05
+      if (nowMs - dustGovernor.lastEval > 1500) {
+        dustGovernor.lastEval = nowMs
+        if (dustGovernor.forcedTier >= 0) {
+          dustGovernor.tier = dustGovernor.forcedTier
+        } else if (dustGovernor.emaMs > 19 && dustGovernor.tier > 0) {
+          dustGovernor.tier -= 1
+          dustGovernor.goodStreak = 0
+        } else if (dustGovernor.emaMs < 12.5) {
+          dustGovernor.goodStreak += 1
+          if (dustGovernor.goodStreak >= 2 && dustGovernor.tier < DUST_TIER_DENSITY.length - 1) {
+            dustGovernor.tier += 1
+            dustGovernor.goodStreak = 0
+          }
+        } else {
+          dustGovernor.goodStreak = 0
+        }
+        ;(window as unknown as { __dustGovernor?: unknown }).__dustGovernor = {
+          tier: dustGovernor.tier,
+          density: Number(dustGovernor.density.toFixed(2)),
+          emaMs: Number(dustGovernor.emaMs.toFixed(1)),
+          setTier: (tier: number | null) => {
+            dustGovernor.forcedTier = tier === null ? -1 : Math.max(0, Math.min(DUST_TIER_DENSITY.length - 1, tier))
+          },
+        }
+      }
+      const dustDensityTarget = DUST_TIER_DENSITY[dustGovernor.tier]
+      dustGovernor.density += (dustDensityTarget - dustGovernor.density) * Math.min(1, deltaTimeMs * 0.0012)
+      for (const material of graphDustMaterialsRef.current) {
+        material.uniforms.uTime.value = time
+        material.uniforms.uDensity.value = dustGovernor.density
+      }
+      for (const material of summonDustMaterialsRef.current) {
+        material.uniforms.uTime.value = time
+        material.uniforms.uDensity.value = dustGovernor.density
+      }
       let transitionOwnsBlur = false
       const backgroundTime = time - backgroundTimeOriginRef.current
       const activeGesture = gestureControlRef.current
@@ -4133,6 +4323,10 @@ export default function KnowledgeGraph3D({
     selectedEffectsRef.current = []
     contentMarkersRef.current = []
     coreEffectsRef.current = []
+    graphDustGeometriesRef.current.forEach((geometry) => geometry.dispose())
+    graphDustGeometriesRef.current = []
+    graphDustMaterialsRef.current.forEach((material) => material.dispose())
+    graphDustMaterialsRef.current = []
     labelSpritesRef.current = []
     relatedHalosRef.current = []
     const blackHoleNode = data.nodes.find(isBlackHoleNode)
@@ -4379,6 +4573,20 @@ export default function KnowledgeGraph3D({
       mesh.rotation.y = spinSeed * Math.PI * 2
       group.add(mesh)
       nodeMeshesRef.current.set(node.id, mesh)
+      // Stardust halo: a clumped cloud of soft motes in the node's own
+      // colour rides along with the body (position follows via the
+      // core-effects loop; all mote motion is shader-side).
+      const bodyDust = createBodyDust(
+        nodeRadius,
+        nodeColor,
+        `${node.id}:dust`,
+        (material) => graphDustMaterialsRef.current.push(material),
+        (geometry) => graphDustGeometriesRef.current.push(geometry),
+      )
+      bodyDust.position.copy(mesh.position)
+      bodyDust.userData = { nodeId: node.id, markerKind: 'body-dust' }
+      coreEffectsRef.current.push(bodyDust)
+      group.add(bodyDust)
       // A seeded third of website (gas giant) nodes carry a tilted
       // physical ring instead of the flat content ring - deterministic
       // per node id, identical on every load.
@@ -4687,6 +4895,10 @@ export default function KnowledgeGraph3D({
     resolvedSummonMeshesRef.current.clear()
     summonEffectsRef.current.forEach(disposeObject)
     summonEffectsRef.current = []
+    summonDustGeometriesRef.current.forEach((geometry) => geometry.dispose())
+    summonDustGeometriesRef.current = []
+    summonDustMaterialsRef.current.forEach((material) => material.dispose())
+    summonDustMaterialsRef.current = []
     if (appMode === 'universe' || summonStage === 'setup') {
       group.visible = false
       return
@@ -4790,6 +5002,16 @@ export default function KnowledgeGraph3D({
       core.scale.setScalar(1)
       core.rotation.set(phase * 0.11, phase * 0.17, phase * 0.06)
       root.add(core)
+      // Stardust halo in the star's halo colour, child of the root so
+      // it follows deployment / drift for free.
+      const starDust = createBodyDust(
+        size,
+        haloColor,
+        `${star.id}:dust`,
+        (material) => summonDustMaterialsRef.current.push(material),
+        (geometry) => summonDustGeometriesRef.current.push(geometry),
+      )
+      root.add(starDust)
       const atmosphere = new THREE.Mesh(
         new THREE.SphereGeometry(size * 1.035, 40, 28),
         createSummonAtmosphereMaterial(
