@@ -8,6 +8,7 @@ import SelectionJourney, { type SelectionJourneyRequest } from './components/Sel
 import SummonControls from './components/SummonControls'
 import { NODE_TYPE_LABELS } from './constants/nodeTypes'
 import { normalizedToCoverViewport } from './gesture/coordinateTransform'
+import { getFistGrip } from './gesture/gestureDetector'
 import { GestureStateMachine } from './gesture/gestureStateMachine'
 import { HandTrackingSession } from './gesture/handTracking'
 import { firestoreKnowledgeRepository } from './repository/firestoreKnowledgeRepository'
@@ -568,7 +569,7 @@ export default function App() {
       const portraitBoost = viewportSize.height > viewportSize.width ? 2.7 : 1
       const scale = Math.max(0.58, Math.min(1.9, Math.min((viewportSize.width * 0.85) / 568, (viewportSize.height * 0.72) / 242))) * portraitBoost * 1.3
       const palm = hand.landmarks[9] ?? hand.landmarks[0]
-      return { point: normalizedToCoverViewport(palm, videoSize, viewportSize, true), scale }
+      return { point: normalizedToCoverViewport(palm, videoSize, viewportSize, true), scale, grip: getFistGrip(hand.landmarks) }
     })
     : []
   const persist = (next: KnowledgeData) => setData(next)

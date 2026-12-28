@@ -22,6 +22,22 @@ export const detectGesture = (landmarks: Landmark[]): GestureName => {
   return 'none'
 }
 
+// Estimates how tightly a fist is clenched, 0 (barely folded) .. 1 (fully balled).
+// Uses the middle/ring/pinky fingertips, which stay folded in both `fist` and
+// `fistWithIndex`, normalized by the wrist -> middle-MCP palm length so hand
+// size and camera distance cancel out. Returns undefined when it cannot be judged.
+export const getFistGrip = (landmarks: Landmark[]): number | undefined => {
+  if (landmarks.length < 21) return undefined
+  const wrist = landmarks[0]
+  const palmRef = distance(landmarks[0], landmarks[9])
+  if (palmRef < 0.0001) return undefined
+  const tips = [12, 16, 20]
+  const averageTipRatio = tips.reduce((sum, tip) => sum + distance(landmarks[tip], wrist) / palmRef, 0) / tips.length
+  // Open fingers sit near a 1.6-1.9 tip ratio; a tight fist folds them to ~0.95-1.1.
+  const grip = (1.62 - averageTipRatio) / (1.62 - 0.98)
+  return Math.min(1, Math.max(0, grip))
+}
+
 export const getPointerPoint = (landmarks: Landmark[]): NormalizedPoint => ({
   x: landmarks[9]?.x ?? landmarks[0]?.x ?? 0.5,
   y: landmarks[9]?.y ?? landmarks[0]?.y ?? 0.5,

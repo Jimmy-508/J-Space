@@ -46,7 +46,7 @@ type Props = {
   selectedSummonStarId?: string
   armedSummonStarId?: string
   holdingSummonStarId?: string
-  summonBlackHoleOcclusions?: Array<{ point: { x: number; y: number }; scale: number }>
+  summonBlackHoleOcclusions?: Array<{ point: { x: number; y: number }; scale: number; grip?: number }>
   resultReturnStarId?: string
   summonedResult?: number
   hands?: TrackedHand[]
@@ -127,6 +127,347 @@ const blackHoleEffectParams = {
   blackHoleDistortionOpacity: 0.28,
   blackHoleLensingOpacity: 0.27,
   blackHoleShimmerStrength: 0.072,
+}
+
+// Summon-only black-hole look (Gargantua rebuild). These never feed the node
+// black-hole path above; they tune the fist black hole's photon ring, volumetric
+// accretion disk, lensed halo, particle inflow and the real lensing pass.
+// NOTE: their glow materials use CustomBlending One/One with the alpha
+// channel preserved (Zero/One) instead of THREE.AdditiveBlending. On this
+// app's alpha:true (premultiplied) canvas, any pass that writes alpha in the
+// post-lens passes breaks the premultiplied invariant and the region
+// composites as an opaque black quad/ellipse; pure RGB addition with alpha
+// left untouched is the same glow math and composites correctly.
+const SUMMON_DISK_INNER_RADIUS = 1.08
+const SUMMON_DISK_OUTER_RADIUS = 3.05
+const SUMMON_DISK_SQUASH = 0.45
+
+const summonBlackHoleParams = {
+  photonRingPlaneScale: 1.38,
+  photonRingIntensity: 2.6,
+  diskIntensity: 1.12,
+  diskSpinBase: 0.85,
+  diskDopplerStrength: 0.85,
+  haloPlaneScale: 1.52,
+  haloIntensity: 1.45,
+  lensStrength: 0.52,
+  particleCount: 560,
+  particleCountCoarsePointer: 420,
+  gripRampSeconds: 0.8,
+  coreShrinkWithGrip: 0.09,
+  intensityRiseRate: 4.2,
+  intensityFallRate: 2.0,
+}
+
+let sharedBlackHoleNoiseTexture: THREE.CanvasTexture | null = null
+
+// Tileable value-noise fbm (wrapped on both axes) used as the accretion disk's
+// turbulence source. Generated once, lazily, and shared by every disk material.
+const createBlackHoleNoiseTexture = () => {
+  if (sharedBlackHoleNoiseTexture) return sharedBlackHoleNoiseTexture
+  const size = 256
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const context = canvas.getContext('2d')
+  if (!context) return new THREE.CanvasTexture(canvas)
+  const image = context.createImageData(size, size)
+  const lattice = (ix: number, iy: number, seed: number) => {
+    const h = Math.sin(ix * 127.1 + iy * 311.7 + seed * 74.7) * 43758.5453
+    return h - Math.floor(h)
+  }
+  const noise = (x: number, y: number, period: number, seed: number) => {
+    const ix = Math.floor(x)
+    const iy = Math.floor(y)
+    const fx = x - ix
+    const fy = y - iy
+    const sx = fx * fx * (3 - 2 * fx)
+    const sy = fy * fy * (3 - 2 * fy)
+    const wrap = (value: number) => ((value % period) + period) % period
+    const a = lattice(wrap(ix), wrap(iy), seed)
+    const b = lattice(wrap(ix + 1), wrap(iy), seed)
+    const c = lattice(wrap(ix), wrap(iy + 1), seed)
+    const d = lattice(wrap(ix + 1), wrap(iy + 1), seed)
+    return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy
+  }
+  const fbm = (u: number, v: number, baseFreq: number, seed: number) => {
+    let sum = 0
+    let amp = 0.55
+    let freq = baseFreq
+    for (let octave = 0; octave < 4; octave += 1) {
+      sum += noise(u * freq, v * freq, freq, seed) * amp
+      amp *= 0.55
+      freq *= 2
+    }
+    return Math.min(1, sum)
+  }
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const u = x / size
+      const v = y / size
+      const offset = (y * size + x) * 4
+      image.data[offset] = Math.round(fbm(u, v, 4, 1.7) * 255)
+      image.data[offset + 1] = Math.round(fbm(u + 13.1, v + 7.3, 6, 9.2) * 255)
+      image.data[offset + 2] = 128
+      image.data[offset + 3] = 255
+    }
+  }
+  context.putImageData(image, 0, 0)
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.wrapS = THREE.RepeatWrapping
+  texture.wrapT = THREE.RepeatWrapping
+  texture.minFilter = THREE.LinearMipmapLinearFilter
+  sharedBlackHoleNoiseTexture = texture
+  return texture
+}
+
+const summonBlackHoleVertexShader = `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`
+
+const temperatureRampGlsl = `
+  vec3 temperatureRamp(float t) {
+    vec3 inner = vec3(1.0, 0.95, 0.86);
+    vec3 mid = vec3(1.0, 0.60, 0.22);
+    vec3 outer = vec3(0.45, 0.07, 0.02);
+    vec3 col = mix(inner, mid, smoothstep(0.02, 0.42, t));
+    col = mix(col, outer, smoothstep(0.40, 1.0, t));
+    return col;
+  }
+`
+
+// Razor-thin photon ring hugging the shadow edge, plus a soft wide glow.
+// Color is premultiplied energy; alpha stays 1 under additive blending.
+const createPhotonRingMaterial = () => new THREE.ShaderMaterial({
+  uniforms: {
+    uTime: { value: 0 },
+    uIntensity: { value: 1 },
+    uPlaneScale: { value: summonBlackHoleParams.photonRingPlaneScale },
+  },
+  vertexShader: summonBlackHoleVertexShader,
+  fragmentShader: `
+    uniform float uTime;
+    uniform float uIntensity;
+    uniform float uPlaneScale;
+    varying vec2 vUv;
+    void main() {
+      vec2 p = vUv * 2.0 - 1.0;
+      float r = length(p) * uPlaneScale;
+      float angle = atan(p.y, p.x);
+      float ring = exp(-pow((r - 1.0) / 0.016, 2.0));
+      float glow = exp(-pow((r - 1.0) / 0.085, 2.0)) * 0.24;
+      float flicker = 0.93 + 0.07 * sin(uTime * 7.3 + angle * 3.0) * sin(uTime * 3.1 - angle * 5.0);
+      float energy = (ring * ${summonBlackHoleParams.photonRingIntensity.toFixed(2)} + glow) * uIntensity * flicker;
+      vec3 color = vec3(1.0, 0.93, 0.78) * energy;
+      gl_FragColor = vec4(color, 1.0);
+    }
+  `,
+  transparent: true,
+  depthTest: false,
+  depthWrite: false,
+  blending: THREE.CustomBlending,
+  blendEquation: THREE.AddEquation,
+  blendSrc: THREE.OneFactor,
+  blendDst: THREE.OneFactor,
+  blendSrcAlpha: THREE.ZeroFactor,
+  blendDstAlpha: THREE.OneFactor,
+})
+
+// Volumetric accretion disk. The mesh itself is pre-squashed into an ellipse, so
+// uv maps linearly onto disk-plane coordinates: radius/angle here are true disk
+// values. side 0 renders the far half (back scene), side 1 the near half that
+// crosses in front of the shadow (foreground scene); the split avoids double
+// additive brightness along the seam.
+const createAccretionDiskMaterial = (side: 0 | 1) => new THREE.ShaderMaterial({
+  uniforms: {
+    uTime: { value: 0 },
+    uIntensity: { value: 1 },
+    uSpinRate: { value: 1 },
+    uSide: { value: side },
+    uNoise: { value: createBlackHoleNoiseTexture() },
+  },
+  vertexShader: summonBlackHoleVertexShader,
+  fragmentShader: `
+    uniform float uTime;
+    uniform float uIntensity;
+    uniform float uSpinRate;
+    uniform float uSide;
+    uniform sampler2D uNoise;
+    varying vec2 vUv;
+    ${temperatureRampGlsl}
+    void main() {
+      vec2 p = (vUv * 2.0 - 1.0) * ${SUMMON_DISK_OUTER_RADIUS.toFixed(2)};
+      float r = length(p);
+      float ang = atan(p.y, p.x);
+      if (r < ${SUMMON_DISK_INNER_RADIUS.toFixed(2)} * 0.90 || r > ${SUMMON_DISK_OUTER_RADIUS.toFixed(2)}) discard;
+      float nearSide = step(0.0, -sin(ang));
+      if (uSide < 0.5) {
+        if (nearSide > 0.5 && r > 1.02) discard;
+      } else if (nearSide < 0.5) {
+        discard;
+      }
+      float t = clamp((r - ${SUMMON_DISK_INNER_RADIUS.toFixed(2)}) / ${(SUMMON_DISK_OUTER_RADIUS - SUMMON_DISK_INNER_RADIUS).toFixed(2)}, 0.0, 1.0);
+      float omega = uSpinRate * ${summonBlackHoleParams.diskSpinBase.toFixed(2)} * pow(${SUMMON_DISK_INNER_RADIUS.toFixed(2)} / r, 1.5);
+      float rotAng = ang + uTime * omega;
+      float streak1 = texture2D(uNoise, vec2(fract(rotAng * 1.273 + r * 0.045), r * 0.16)).r;
+      float streak2 = texture2D(uNoise, vec2(fract(rotAng * 2.546 - r * 0.03), r * 0.34 + 0.41)).g;
+      float turb = 0.30 + 0.95 * (streak1 * 0.62 + streak2 * 0.38) * (streak1 * 0.62 + streak2 * 0.38) + 0.25 * streak2;
+      float approach = -cos(ang);
+      float doppler = 1.0 + ${summonBlackHoleParams.diskDopplerStrength.toFixed(2)} * approach * (1.0 - t * 0.45);
+      vec3 col = temperatureRamp(t);
+      col *= mix(vec3(1.0), vec3(0.90, 0.97, 1.22), clamp(approach * 0.5 + 0.5, 0.0, 1.0) * 0.35);
+      col *= mix(1.0, 0.72, clamp(-approach * 0.5 + 0.5, 0.0, 1.0) * 0.4);
+      float outerFade = 1.0 - smoothstep(${SUMMON_DISK_OUTER_RADIUS.toFixed(2)} * 0.34, ${SUMMON_DISK_OUTER_RADIUS.toFixed(2)} * 0.88, r);
+      outerFade *= outerFade;
+      float radial = smoothstep(${SUMMON_DISK_INNER_RADIUS.toFixed(2)} * 0.94, ${SUMMON_DISK_INNER_RADIUS.toFixed(2)} * 1.10, r)
+        * outerFade;
+      float heat = mix(2.3, 0.85, smoothstep(0.0, 0.30, t));
+      vec3 energy = col * heat * turb * doppler * radial * uIntensity * ${summonBlackHoleParams.diskIntensity.toFixed(2)};
+      gl_FragColor = vec4(energy, 1.0);
+    }
+  `,
+  transparent: true,
+  depthTest: false,
+  depthWrite: false,
+  blending: THREE.CustomBlending,
+  blendEquation: THREE.AddEquation,
+  blendSrc: THREE.OneFactor,
+  blendDst: THREE.OneFactor,
+  blendSrcAlpha: THREE.ZeroFactor,
+  blendDstAlpha: THREE.OneFactor,
+  side: THREE.DoubleSide,
+})
+
+// The far side of the disk, bent by gravity over and under the shadow: two
+// glowing arcs hugging the photon ring, the top one stronger (Gargantua's
+// signature silhouette). Circular, not squashed - it wraps the spherical shadow.
+const createLensingHaloMaterial = () => new THREE.ShaderMaterial({
+  uniforms: {
+    uTime: { value: 0 },
+    uIntensity: { value: 1 },
+    uPlaneScale: { value: summonBlackHoleParams.haloPlaneScale },
+    uNoise: { value: createBlackHoleNoiseTexture() },
+  },
+  vertexShader: summonBlackHoleVertexShader,
+  fragmentShader: `
+    uniform float uTime;
+    uniform float uIntensity;
+    uniform float uPlaneScale;
+    uniform sampler2D uNoise;
+    varying vec2 vUv;
+    void main() {
+      vec2 p = (vUv * 2.0 - 1.0) * uPlaneScale;
+      float r = length(p);
+      float ang = atan(p.y, p.x);
+      float band = exp(-pow((r - 1.17) / 0.115, 2.0));
+      if (band < 0.003) discard;
+      float arcs = pow(abs(sin(ang)), 5.0);
+      float asym = sin(ang) > 0.0 ? 1.0 : 0.55;
+      float swirl = texture2D(uNoise, vec2(fract(ang * 0.318 - uTime * 0.010), r * 0.40)).r;
+      float energy = band * arcs * asym * (0.55 + 0.65 * swirl) * uIntensity * ${summonBlackHoleParams.haloIntensity.toFixed(2)};
+      vec3 col = mix(vec3(1.0, 0.52, 0.18), vec3(1.0, 0.88, 0.66), exp(-pow((r - 1.13) / 0.07, 2.0)));
+      gl_FragColor = vec4(col * energy, 1.0);
+    }
+  `,
+  transparent: true,
+  depthTest: false,
+  depthWrite: false,
+  blending: THREE.CustomBlending,
+  blendEquation: THREE.AddEquation,
+  blendSrc: THREE.OneFactor,
+  blendDst: THREE.OneFactor,
+  blendSrcAlpha: THREE.ZeroFactor,
+  blendDstAlpha: THREE.OneFactor,
+})
+
+// GPU-driven stardust inflow: every particle spirals from the disk's outer
+// region down to the photon ring, accelerating as it falls (Keplerian angular
+// speed grows like r^-1.5), then dissolves at the horizon.
+const createSummonBlackHoleParticles = (count: number) => {
+  const seeds = new Float32Array(count * 4)
+  const positions = new Float32Array(count * 3)
+  for (let index = 0; index < count; index += 1) {
+    seeds[index * 4] = (index * 0.61803398875) % 1
+    seeds[index * 4 + 1] = (index * 0.38196601125 + 0.137) % 1
+    seeds[index * 4 + 2] = (index * 0.75487766624 + 0.419) % 1
+    seeds[index * 4 + 3] = (index * 0.56984029099 + 0.731) % 1
+  }
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+  geometry.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 4))
+  const material = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uFlowRate: { value: 1 },
+      uIntensity: { value: 1 },
+      uProjFactor: { value: 600 },
+      uGroupScale: { value: 1 },
+    },
+    vertexShader: `
+      attribute vec4 aSeed;
+      uniform float uTime;
+      uniform float uFlowRate;
+      uniform float uIntensity;
+      uniform float uProjFactor;
+      uniform float uGroupScale;
+      varying vec3 vColor;
+      varying float vAlpha;
+      ${temperatureRampGlsl}
+      void main() {
+        float cycle = mix(9.0, 17.0, aSeed.y) / max(0.05, uFlowRate);
+        float prog = fract(uTime / cycle + aSeed.x * 7.31);
+        float ease = pow(prog, 1.5);
+        float rSpawn = mix(1.9, 3.2, aSeed.y);
+        float r = rSpawn * pow(1.05 / rSpawn, ease);
+        float ang = aSeed.x * 6.28318
+          + uTime * (0.20 + aSeed.z * 0.16) * pow(1.35 / max(r, 1.05), 1.5)
+          + prog * 3.0;
+        float thick = (aSeed.z - 0.5) * 0.22 * (r / rSpawn);
+        vec3 pos = vec3(
+          cos(ang) * r,
+          sin(ang) * r * ${SUMMON_DISK_SQUASH.toFixed(2)} + thick,
+          (aSeed.w - 0.5) * 0.10 * (1.0 - prog * 0.7)
+        );
+        vec4 mv = modelViewMatrix * vec4(pos, 1.0);
+        float t = clamp((r - 1.05) / 2.15, 0.0, 1.0);
+        vColor = temperatureRamp(t);
+        float fadeIn = smoothstep(0.0, 0.10, prog);
+        float fadeOut = 1.0 - smoothstep(0.84, 1.0, prog);
+        vAlpha = fadeIn * fadeOut * (0.35 + 0.65 * uIntensity);
+        float size = mix(0.020, 0.052, aSeed.w) * (0.75 + 0.45 * (1.0 - t));
+        gl_PointSize = size * uGroupScale * uProjFactor / max(0.1, -mv.z);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      varying vec3 vColor;
+      varying float vAlpha;
+      void main() {
+        vec2 d = gl_PointCoord * 2.0 - 1.0;
+        float m = smoothstep(1.0, 0.15, dot(d, d));
+        if (m * vAlpha < 0.004) discard;
+        gl_FragColor = vec4(vColor * (m * vAlpha * 1.6), 1.0);
+      }
+    `,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+    blending: THREE.CustomBlending,
+    blendEquation: THREE.AddEquation,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneFactor,
+    blendSrcAlpha: THREE.ZeroFactor,
+    blendDstAlpha: THREE.OneFactor,
+  })
+  const particles = new THREE.Points(geometry, material)
+  particles.frustumCulled = false
+  particles.renderOrder = 12
+  particles.userData = { role: 'summonBlackHoleParticles' }
+  return particles
 }
 
 const isBlackHoleNode = (node: KnowledgeNode) => {
@@ -278,119 +619,6 @@ const panCameraView = (camera: THREE.PerspectiveCamera, target: THREE.Vector3, d
     .addScaledVector(up, dy * panScale)
   target.add(offset)
   camera.position.add(offset)
-}
-
-type AccretionRibbonKind = 'back' | 'front' | 'upperLens' | 'lowerLens'
-
-const createAccretionRibbonTexture = (kind: AccretionRibbonKind, seed: number) => {
-  const canvas = document.createElement('canvas')
-  canvas.width = 512
-  canvas.height = 144
-  const context = canvas.getContext('2d')!
-  const width = canvas.width
-  const height = canvas.height
-  const gradient = context.createLinearGradient(0, 0, width, 0)
-  gradient.addColorStop(0, 'rgba(255, 195, 113, 0)')
-  gradient.addColorStop(0.14, 'rgba(255, 199, 119, 0.52)')
-  gradient.addColorStop(0.48, 'rgba(255, 242, 214, 0.96)')
-  gradient.addColorStop(0.76, 'rgba(255, 203, 126, 0.58)')
-  gradient.addColorStop(1, 'rgba(255, 194, 112, 0)')
-
-  const drawRibbon = (lineWidth: number, alpha: number, blur: number) => {
-    context.save()
-    context.globalAlpha = alpha
-    context.strokeStyle = gradient
-    context.lineCap = 'round'
-    context.lineJoin = 'round'
-    context.lineWidth = lineWidth
-    context.shadowColor = 'rgba(255, 216, 158, 0.72)'
-    context.shadowBlur = blur
-    context.beginPath()
-    if (kind === 'upperLens' || kind === 'lowerLens') {
-      const sign = kind === 'upperLens' ? -1 : 1
-      context.moveTo(width * 0.1, height * (0.56 + sign * 0.08))
-      context.bezierCurveTo(
-        width * 0.28,
-        height * (0.18 + sign * 0.08),
-        width * 0.7,
-        height * (0.23 + sign * 0.06),
-        width * 0.93,
-        height * (0.54 + sign * 0.09),
-      )
-    } else {
-      const bend = kind === 'back' ? -0.1 : 0.08
-      context.moveTo(0, height * (0.54 + bend + Math.sin(seed) * 0.025))
-      context.bezierCurveTo(
-        width * 0.28,
-        height * (0.38 + bend),
-        width * 0.66,
-        height * (0.62 - bend * 0.35),
-        width,
-        height * (0.47 + bend * 0.55),
-      )
-    }
-    context.stroke()
-    context.restore()
-  }
-
-  drawRibbon(kind === 'back' ? 42 : kind === 'front' ? 32 : 22, kind === 'back' ? 0.18 : kind === 'front' ? 0.25 : 0.17, 20)
-  drawRibbon(kind === 'back' ? 20 : kind === 'front' ? 15 : 10, kind === 'back' ? 0.38 : kind === 'front' ? 0.55 : 0.4, 9)
-  drawRibbon(kind === 'back' ? 5 : kind === 'front' ? 4 : 3, kind === 'back' ? 0.72 : 0.9, 3)
-
-  const texture = new THREE.CanvasTexture(canvas)
-  texture.colorSpace = THREE.SRGBColorSpace
-  texture.wrapS = THREE.RepeatWrapping
-  texture.repeat.set(1.04, 1)
-  return texture
-}
-
-const createAccretionRibbon = (kind: AccretionRibbonKind, phase: number, side = 1) => {
-  const texture = createAccretionRibbonTexture(kind, phase)
-  const material = new THREE.MeshBasicMaterial({
-    map: texture,
-    transparent: true,
-    opacity: kind === 'back' ? 0.38 : kind === 'front' ? 0.7 : kind === 'upperLens' ? 0.32 : 0.16,
-    blending: THREE.AdditiveBlending,
-    depthTest: false,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  })
-  const ribbon = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), material)
-  const dimensions = kind === 'back'
-    ? [4.32, 0.52]
-    : kind === 'front'
-      ? [1.72 * side, 0.42]
-      : kind === 'upperLens'
-        ? [2.12, 0.68]
-        : [1.58, 0.4]
-  ribbon.scale.set(dimensions[0], dimensions[1], 1)
-  if (kind === 'front') ribbon.position.set(side * 1.35, side * 0.015, 0.018)
-  else if (kind === 'upperLens') ribbon.position.set(0.08, 0.55, 0.02)
-  else if (kind === 'lowerLens') ribbon.position.set(-0.14, -0.46, 0.02)
-  else ribbon.position.set(0, phase > 1 ? 0.055 : -0.035, 0.018)
-  ribbon.userData = {
-    role: 'blackHoleAccretionRibbon',
-    kind,
-    phase,
-    baseOpacity: material.opacity,
-    baseY: ribbon.position.y,
-  }
-  return ribbon
-}
-
-const updateAccretionRibbon = (ribbon: THREE.Mesh, time: number) => {
-  const { kind, phase, baseOpacity, baseY } = ribbon.userData as {
-    kind: AccretionRibbonKind
-    phase: number
-    baseOpacity: number
-    baseY: number
-  }
-  const material = ribbon.material as THREE.MeshBasicMaterial
-  const texture = material.map
-  if (texture) texture.offset.x = (time * (kind === 'front' ? 0.018 : 0.011) + phase * 0.007) % 1
-  const breathe = Math.sin(time * (kind === 'front' ? 0.32 : 0.2) + phase) * 0.035
-  material.opacity = Math.max(0.08, baseOpacity + breathe)
-  ribbon.position.y = baseY + Math.sin(time * 0.17 + phase) * (kind === 'front' ? 0.012 : 0.018)
 }
 
 const createSoftDiscTexture = () => {
@@ -846,6 +1074,8 @@ export default function KnowledgeGraph3D({
   const summonBlackHoleBackAccretionRef = useRef<THREE.Group[]>([])
   const summonBlackHoleFrontAccretionRef = useRef<THREE.Group[]>([])
   const summonBlackHoleParticlesRef = useRef<THREE.Points | null>(null)
+  const summonBlackHolePhotonRingRef = useRef<THREE.Mesh[]>([])
+  const summonBlackHoleStateRef = useRef<Array<{ intensity: number; bornAt: number }>>([])
   const lastSummonResultTargetRef = useRef<{ x: number; y: number } | undefined>(undefined)
   const linkObjectsRef = useRef<THREE.Object3D[]>([])
   const starfieldsRef = useRef<THREE.Points[]>([])
@@ -1356,6 +1586,57 @@ export default function KnowledgeGraph3D({
     const summonBlackHoleFrontAccretionGroup = new THREE.Group()
     summonBlackHoleFrontAccretionGroup.renderOrder = 12
     blackHoleForegroundScene.add(summonBlackHoleFrontAccretionGroup)
+    // Real gravitational lensing: when a fist black hole is active the main
+    // scene is rendered into a target and re-projected through a radial
+    // deflection shader, so the starfield visibly bends around the shadow.
+    const blackHoleLensTarget = new THREE.WebGLRenderTarget(2, 2)
+    blackHoleLensTarget.samples = window.matchMedia('(hover: none) and (pointer: coarse)').matches ? 0 : 4
+    const blackHoleLensScene = new THREE.Scene()
+    const blackHoleLensCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1)
+    const blackHoleLensMaterial = new THREE.ShaderMaterial({
+      uniforms: {
+        tScene: { value: blackHoleLensTarget.texture },
+        uHoles: { value: [new THREE.Vector4(0, 0, 0, 0), new THREE.Vector4(0, 0, 0, 0)] },
+        uAspect: { value: 1 },
+      },
+      vertexShader: summonBlackHoleVertexShader,
+      fragmentShader: `
+        uniform sampler2D tScene;
+        uniform vec4 uHoles[2];
+        uniform float uAspect;
+        varying vec2 vUv;
+        void main() {
+          vec2 sampleUv = vUv;
+          float shadow = 0.0;
+          float ringGlow = 0.0;
+          for (int i = 0; i < 2; i++) {
+            vec4 hole = uHoles[i];
+            if (hole.z <= 0.0) continue;
+            vec2 d = (vUv - hole.xy) * vec2(uAspect, 1.0);
+            float r = length(d);
+            float R = hole.z;
+            float falloff = smoothstep(R * 4.4, R * 1.12, r);
+            if (falloff > 0.001 && r > 0.00001) {
+              float bend = hole.w * falloff * (R * R) / max(r, R * 0.6);
+              float bendCap = R * 0.9;
+              bend = bendCap * bend / (bendCap + bend);
+              sampleUv -= (d / r) * bend / vec2(uAspect, 1.0);
+            }
+            shadow = max(shadow, 1.0 - smoothstep(R * 0.90, R * 1.01, r));
+            ringGlow = max(ringGlow, exp(-pow((r - R * 1.05) / (R * 0.14), 2.0)) * 0.22 * hole.w);
+          }
+          vec4 tex = texture2D(tScene, clamp(sampleUv, vec2(0.001), vec2(0.999)));
+          vec3 col = tex.rgb * (1.0 - shadow) + vec3(1.0, 0.82, 0.55) * ringGlow * tex.a;
+          gl_FragColor = vec4(col, tex.a);
+        }
+      `,
+      transparent: false,
+      depthTest: false,
+      depthWrite: false,
+    })
+    const blackHoleLensQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), blackHoleLensMaterial)
+    blackHoleLensQuad.frustumCulled = false
+    blackHoleLensScene.add(blackHoleLensQuad)
     const dwellFeedback = new THREE.Mesh(
       new THREE.RingGeometry(0.8, 0.92, 72),
       makeHaloMaterial(0xffdf8a, 0),
@@ -1403,6 +1684,7 @@ export default function KnowledgeGraph3D({
             lensingEnabled: { value: blackHoleEffectFlags.enableBlackHoleLensing ? 1 : 0 },
             shimmerEnabled: { value: blackHoleEffectFlags.enableBlackHoleShimmer ? 1 : 0 },
             shimmerStrength: { value: blackHoleEffectParams.blackHoleShimmerStrength },
+            intensity: { value: 1 },
           },
           vertexShader: `
             varying vec2 vUv;
@@ -1419,25 +1701,27 @@ export default function KnowledgeGraph3D({
             uniform float lensingEnabled;
             uniform float shimmerEnabled;
             uniform float shimmerStrength;
+            uniform float intensity;
             varying vec2 vUv;
             void main() {
               vec2 p = vUv * 2.0 - 1.0;
               float radius = length(p);
               float angle = atan(p.y, p.x);
               float inner = smoothstep(0.12, 0.34, radius);
-              float outer = 1.0 - smoothstep(0.76, 1.0, radius);
+              float outer = 1.0 - smoothstep(0.64, 0.93, radius);
               float ripple = 0.5 + 0.5 * sin(angle * 4.0 - radius * 13.0 + time * 0.58);
               float shear = 0.5 + 0.5 * sin(angle * 6.0 + radius * 17.0 - time * 0.41);
               float field = inner * outer * (0.76 + shear * 0.24);
-              float caustic = exp(-pow((radius - 0.53) * 9.5, 2.0)) * (0.50 + ripple * 0.50);
+              // Caustic hugs the shadow edge (plane scale 1.56 -> core edge at r ~ 0.64).
+              float caustic = exp(-pow((radius - 0.645) * 13.0, 2.0)) * (0.50 + ripple * 0.50);
               float shimmer = (
                 sin(angle * 7.0 + radius * 11.0 - time * 0.82)
                 + sin(angle * 3.0 - radius * 19.0 + time * 0.47) * 0.56
               ) * shimmerStrength * shimmerEnabled;
               float alpha = distortionEnabled * field * (0.70 + ripple * 0.34 + shimmer) * opacity;
-              alpha += lensingEnabled * caustic * lensingOpacity;
+              alpha += lensingEnabled * caustic * lensingOpacity * (0.65 + 0.55 * intensity);
               vec3 distortionColor = mix(vec3(0.20, 0.34, 0.64), vec3(0.94, 0.73, 0.38), caustic);
-              gl_FragColor = vec4(distortionColor, clamp(alpha, 0.0, 0.48));
+              gl_FragColor = vec4(distortionColor, clamp(alpha, 0.0, 0.36));
             }
           `,
           transparent: true,
@@ -1468,115 +1752,45 @@ export default function KnowledgeGraph3D({
         summonBlackHoleCoreGroup.add(core)
         summonBlackHoleCoreRef.current.push(core)
       }
+      while (summonBlackHolePhotonRingRef.current.length < blackHoleOcclusions.length) {
+        const photonRing = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), createPhotonRingMaterial())
+        photonRing.renderOrder = 11
+        photonRing.userData = { role: 'summonBlackHolePhotonRing' }
+        summonBlackHoleCoreGroup.add(photonRing)
+        summonBlackHolePhotonRingRef.current.push(photonRing)
+      }
       while (summonBlackHoleBackAccretionRef.current.length < blackHoleOcclusions.length) {
         const backAccretion = new THREE.Group()
         backAccretion.renderOrder = 9
-        ;[0.42, 1.84].forEach((phase) => {
-          const ribbon = createAccretionRibbon('back', phase)
-          ribbon.renderOrder = 9
-          backAccretion.add(ribbon)
-        })
+        const backDisk = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), createAccretionDiskMaterial(0))
+        backDisk.renderOrder = 9
+        backDisk.userData = { role: 'summonBlackHoleDisk' }
+        backAccretion.add(backDisk)
         summonBlackHoleBackAccretionGroup.add(backAccretion)
         summonBlackHoleBackAccretionRef.current.push(backAccretion)
       }
       while (summonBlackHoleFrontAccretionRef.current.length < blackHoleOcclusions.length) {
         const frontAccretion = new THREE.Group()
         frontAccretion.renderOrder = 12
-        ;[-1, 1].forEach((side, index) => {
-          const ribbon = createAccretionRibbon('front', 0.72 + index * 0.88, side)
-          ribbon.renderOrder = 12
-          frontAccretion.add(ribbon)
-        })
-        ;['upperLens', 'lowerLens'].forEach((kind, index) => {
-          const ribbon = createAccretionRibbon(kind as AccretionRibbonKind, 1.26 + index * 1.14)
-          ribbon.renderOrder = 12
-          frontAccretion.add(ribbon)
-        })
+        const frontDisk = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), createAccretionDiskMaterial(1))
+        frontDisk.renderOrder = 12
+        frontDisk.userData = { role: 'summonBlackHoleDisk' }
+        frontAccretion.add(frontDisk)
+        const halo = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), createLensingHaloMaterial())
+        halo.renderOrder = 12
+        halo.userData = { role: 'summonBlackHoleHalo' }
+        frontAccretion.add(halo)
         summonBlackHoleFrontAccretionGroup.add(frontAccretion)
         summonBlackHoleFrontAccretionRef.current.push(frontAccretion)
       }
       while (summonBlackHoleFlowRef.current.length < blackHoleOcclusions.length) {
         const flow = new THREE.Group()
         flow.renderOrder = 11
-        Array.from({ length: 22 }, (_, index) => {
-          const radius = 1.015 + (index % 7) * 0.024
-          const vertical = radius
-          const drift = (index - 10.5) * 0.0025
-          const points = Array.from({ length: 129 }, (_, pointIndex) => {
-            const angle = (pointIndex / 128) * Math.PI * 2
-            const lensing = 1 + Math.sin(angle * 2 + index * 0.72) * 0.012
-            return new THREE.Vector3(Math.cos(angle) * radius * lensing, Math.sin(angle) * vertical + drift * Math.sin(angle * 3), 0)
-          })
-          const colors = [0xfff1cc, 0xffc46d, 0xbde7ff, 0xffdfaa, 0xffcf87]
-          const material = new THREE.LineBasicMaterial({
-            color: colors[index % colors.length],
-            transparent: true,
-            opacity: index % 5 === 2 ? 0.33 : 0.56,
-            blending: THREE.AdditiveBlending,
-            depthTest: false,
-            depthWrite: false,
-          })
-          const thread = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(points), material)
-          thread.renderOrder = 11
-          thread.userData = { role: 'blackHoleThread', baseOpacity: material.opacity, offset: index * 0.42, speed: 0.014 + (index % 5) * 0.002 }
-          flow.add(thread)
-
-          // A long, moving highlight rides each continuous thread. It makes the light itself
-          // travel around the horizon without turning the entire black hole into a spinner.
-          const tier = radius < 1.065 ? 0 : radius < 1.115 ? 1 : 2
-          const pointCount = 28
-          const currentGeometry = new THREE.BufferGeometry()
-          currentGeometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pointCount * 3), 3))
-          const currentMaterial = new THREE.LineBasicMaterial({
-            color: colors[index % colors.length],
-            transparent: true,
-            opacity: [0.62, 0.5, 0.38][tier],
-            blending: THREE.AdditiveBlending,
-            depthTest: false,
-            depthWrite: false,
-          })
-          const current = new THREE.Line(currentGeometry, currentMaterial)
-          current.renderOrder = 11
-          current.userData = {
-            role: 'blackHoleCurrent',
-            radius,
-            drift,
-            lensPhase: index * 0.72,
-            phase: index * 0.42 + (index % 3) * 0.7,
-            arcLength: [1.16, 1.42, 1.7][tier],
-            flowSpeed: [0.14, 0.098, 0.063][tier],
-            baseOpacity: [0.62, 0.5, 0.38][tier],
-            breathePhase: index * 0.58,
-          }
-          flow.add(current)
-        })
-        if (blackHoleEffectFlags.enableBlackHoleParticles && !summonBlackHoleParticlesRef.current) {
-          const count = blackHoleEffectParams.blackHoleParticleCount
-          const positions = new Float32Array(count * 3)
-          const colors = new Float32Array(count * 3)
-          const particleData = new Float32Array(count * 3)
-          for (let index = 0; index < count; index += 1) {
-            const phase = (index / count) * Math.PI * 2 + Math.sin(index * 1.73) * 0.38
-            const seed = (index * 0.61803398875) % 1
-            particleData.set([phase, seed, index % 2 === 0 ? 0.12 : -0.08], index * 3)
-            colors.set(index % 3 === 0 ? [1, 0.84, 0.6] : [0.94, 0.78, 0.54], index * 3)
-          }
-          const geometry = new THREE.BufferGeometry()
-          geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
-          geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
-          const material = new THREE.PointsMaterial({
-            size: blackHoleEffectParams.blackHoleParticleSize,
-            vertexColors: true,
-            transparent: true,
-            opacity: blackHoleEffectParams.blackHoleParticleOpacity,
-            blending: THREE.AdditiveBlending,
-            depthTest: false,
-            depthWrite: false,
-            sizeAttenuation: true,
-          })
-          const particles = new THREE.Points(geometry, material)
-          particles.renderOrder = 12
-          particles.userData = { role: 'summonBlackHoleParticles', particleData }
+        if (blackHoleEffectFlags.enableBlackHoleParticles) {
+          const coarsePointer = window.matchMedia('(hover: none) and (pointer: coarse)').matches
+          const particles = createSummonBlackHoleParticles(
+            coarsePointer ? summonBlackHoleParams.particleCountCoarsePointer : summonBlackHoleParams.particleCount,
+          )
           flow.add(particles)
           summonBlackHoleParticlesRef.current = particles
         }
@@ -1584,10 +1798,27 @@ export default function KnowledgeGraph3D({
         summonBlackHoleFlowRef.current.push(flow)
       }
       const blackHolePortraitScale = renderer.domElement.clientHeight > renderer.domElement.clientWidth ? 0.8 : 1
-      summonBlackHoleDistortionRef.current.forEach((distortion, index) => {
-        const occlusion = blackHoleOcclusions[index]
-        distortion.visible = !!occlusion
-        if (!occlusion) return
+      // Per-hole intensity: landmark grip when App could measure it, with a
+      // hold-time ramp as the floor, exponentially smoothed so the black hole
+      // breathes instead of snapping between states.
+      const blackHoleStates = summonBlackHoleStateRef.current
+      if (blackHoleStates.length > blackHoleOcclusions.length) blackHoleStates.length = blackHoleOcclusions.length
+      const deltaSeconds = Math.min(0.1, Math.max(0.001, deltaTimeMs / 1000))
+      const blackHoleIntensities = blackHoleOcclusions.map((occlusion, index) => {
+        let state = blackHoleStates[index]
+        if (!state) {
+          state = { intensity: 0, bornAt: time }
+          blackHoleStates[index] = state
+        }
+        const ramp = Math.min(1, Math.max(0, (time - state.bornAt) / summonBlackHoleParams.gripRampSeconds))
+        const grip = occlusion.grip ?? 0.55
+        const desired = Math.max(ramp * (0.45 + 0.55 * grip), grip)
+        const rate = desired > state.intensity ? summonBlackHoleParams.intensityRiseRate : summonBlackHoleParams.intensityFallRate
+        state.intensity += (desired - state.intensity) * (1 - Math.exp(-rate * deltaSeconds))
+        return state.intensity
+      })
+      const lensHoles: Array<{ x: number; y: number; radius: number; strength: number }> = []
+      const placeBlackHolePart = (part: THREE.Object3D, occlusion: (typeof blackHoleOcclusions)[number]) => {
         const distance = 24
         const ndc = new THREE.Vector3(
           (occlusion.point.x / Math.max(1, renderer.domElement.clientWidth)) * 2 - 1,
@@ -1596,12 +1827,19 @@ export default function KnowledgeGraph3D({
         )
         ndc.unproject(camera)
         const direction = ndc.sub(camera.position).normalize()
-        distortion.position.copy(camera.position).addScaledVector(direction, distance)
-        distortion.quaternion.copy(camera.quaternion)
-        const worldRadius = (82 * occlusion.scale / Math.max(1, renderer.domElement.clientHeight)) * 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)) * distance * blackHolePortraitScale
+        part.position.copy(camera.position).addScaledVector(direction, distance)
+        part.quaternion.copy(camera.quaternion)
+        return (82 * occlusion.scale / Math.max(1, renderer.domElement.clientHeight)) * 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)) * distance * blackHolePortraitScale
+      }
+      summonBlackHoleDistortionRef.current.forEach((distortion, index) => {
+        const occlusion = blackHoleOcclusions[index]
+        distortion.visible = !!occlusion
+        if (!occlusion) return
+        const worldRadius = placeBlackHolePart(distortion, occlusion)
         distortion.scale.setScalar(worldRadius * blackHoleEffectParams.blackHoleDistortionRadius)
         const material = distortion.material as THREE.ShaderMaterial
         material.uniforms.time.value = time
+        material.uniforms.intensity.value = blackHoleIntensities[index] ?? 0
         material.uniforms.distortionEnabled.value = blackHoleEffectFlags.enableBlackHoleDistortion ? 1 : 0
         material.uniforms.lensingEnabled.value = blackHoleEffectFlags.enableBlackHoleLensing ? 1 : 0
         material.uniforms.shimmerEnabled.value = blackHoleEffectFlags.enableBlackHoleShimmer ? 1 : 0
@@ -1610,111 +1848,70 @@ export default function KnowledgeGraph3D({
         const occlusion = blackHoleOcclusions[index]
         core.visible = !!occlusion
         if (!occlusion) return
-        const distance = 24
-        const ndc = new THREE.Vector3(
-          (occlusion.point.x / Math.max(1, renderer.domElement.clientWidth)) * 2 - 1,
-          -(occlusion.point.y / Math.max(1, renderer.domElement.clientHeight)) * 2 + 1,
-          0.1,
-        )
-        ndc.unproject(camera)
-        const direction = ndc.sub(camera.position).normalize()
-        core.position.copy(camera.position).addScaledVector(direction, distance)
-        core.quaternion.copy(camera.quaternion)
-        const worldRadius = (82 * occlusion.scale / Math.max(1, renderer.domElement.clientHeight)) * 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)) * distance * blackHolePortraitScale
-        core.scale.setScalar(worldRadius)
+        const intensity = blackHoleIntensities[index] ?? 0
+        const worldRadius = placeBlackHolePart(core, occlusion)
+        const effectiveRadius = worldRadius * (1 - summonBlackHoleParams.coreShrinkWithGrip * intensity)
+        core.scale.setScalar(effectiveRadius)
+        lensHoles.push({
+          x: occlusion.point.x / Math.max(1, renderer.domElement.clientWidth),
+          y: 1 - occlusion.point.y / Math.max(1, renderer.domElement.clientHeight),
+          radius: effectiveRadius / (48 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5))),
+          strength: summonBlackHoleParams.lensStrength * (0.35 + 0.65 * intensity),
+        })
       })
-      const positionAccretionLayer = (layers: THREE.Group[], updateStreams: boolean) => {
+      summonBlackHolePhotonRingRef.current.forEach((ring, index) => {
+        const occlusion = blackHoleOcclusions[index]
+        ring.visible = !!occlusion
+        if (!occlusion) return
+        const intensity = blackHoleIntensities[index] ?? 0
+        const worldRadius = placeBlackHolePart(ring, occlusion)
+        ring.scale.setScalar(worldRadius * (1 - summonBlackHoleParams.coreShrinkWithGrip * intensity) * summonBlackHoleParams.photonRingPlaneScale)
+        const material = ring.material as THREE.ShaderMaterial
+        material.uniforms.uTime.value = time
+        material.uniforms.uIntensity.value = 0.55 + 0.95 * intensity
+      })
+      const positionDiskLayer = (layers: THREE.Group[]) => {
         layers.forEach((layer, index) => {
           const occlusion = blackHoleOcclusions[index]
           layer.visible = !!occlusion
           if (!occlusion) return
-          const distance = 24
-          const ndc = new THREE.Vector3(
-            (occlusion.point.x / Math.max(1, renderer.domElement.clientWidth)) * 2 - 1,
-            -(occlusion.point.y / Math.max(1, renderer.domElement.clientHeight)) * 2 + 1,
-            0.1,
-          )
-          ndc.unproject(camera)
-          const direction = ndc.sub(camera.position).normalize()
-          layer.position.copy(camera.position).addScaledVector(direction, distance)
-          layer.quaternion.copy(camera.quaternion)
-          const worldRadius = (82 * occlusion.scale / Math.max(1, renderer.domElement.clientHeight)) * 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)) * distance * blackHolePortraitScale
-          layer.scale.setScalar(worldRadius)
-          if (updateStreams) {
-            layer.children.forEach((ribbon) => updateAccretionRibbon(ribbon as THREE.Mesh, time))
-          }
+          const intensity = blackHoleIntensities[index] ?? 0
+          const worldRadius = placeBlackHolePart(layer, occlusion)
+          layer.scale.setScalar(worldRadius * (1 - summonBlackHoleParams.coreShrinkWithGrip * intensity))
+          layer.children.forEach((child) => {
+            if (!(child instanceof THREE.Mesh)) return
+            const material = child.material as THREE.ShaderMaterial
+            if (child.userData.role === 'summonBlackHoleDisk') {
+              child.scale.set(SUMMON_DISK_OUTER_RADIUS, SUMMON_DISK_OUTER_RADIUS * SUMMON_DISK_SQUASH, 1)
+              material.uniforms.uTime.value = time
+              material.uniforms.uIntensity.value = 0.35 + 0.85 * intensity
+              material.uniforms.uSpinRate.value = 0.65 + 0.90 * intensity
+            } else if (child.userData.role === 'summonBlackHoleHalo') {
+              child.scale.set(summonBlackHoleParams.haloPlaneScale, summonBlackHoleParams.haloPlaneScale, 1)
+              material.uniforms.uTime.value = time
+              material.uniforms.uIntensity.value = 0.30 + 0.95 * intensity
+            }
+          })
         })
       }
-      positionAccretionLayer(summonBlackHoleBackAccretionRef.current, true)
-      positionAccretionLayer(summonBlackHoleFrontAccretionRef.current, true)
+      positionDiskLayer(summonBlackHoleBackAccretionRef.current)
+      positionDiskLayer(summonBlackHoleFrontAccretionRef.current)
       summonBlackHoleFlowRef.current.forEach((flow, index) => {
         const occlusion = blackHoleOcclusions[index]
         flow.visible = !!occlusion
         if (!occlusion) return
-        const distance = 24
-        const ndc = new THREE.Vector3(
-          (occlusion.point.x / Math.max(1, renderer.domElement.clientWidth)) * 2 - 1,
-          -(occlusion.point.y / Math.max(1, renderer.domElement.clientHeight)) * 2 + 1,
-          0.1,
-        )
-        ndc.unproject(camera)
-        const direction = ndc.sub(camera.position).normalize()
-        flow.position.copy(camera.position).addScaledVector(direction, distance)
-        flow.quaternion.copy(camera.quaternion)
-        const worldRadius = (82 * occlusion.scale / Math.max(1, renderer.domElement.clientHeight)) * 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)) * distance * blackHolePortraitScale
-        flow.scale.setScalar(worldRadius)
-        flow.rotateZ(time * 0.004)
-        flow.children.forEach((thread) => {
-          if (thread instanceof THREE.Points && thread.userData.role === 'summonBlackHoleParticles') {
-            const positions = thread.geometry.getAttribute('position') as THREE.BufferAttribute
-            const particleData = thread.userData.particleData as Float32Array
-            const spawnRadius = blackHoleEffectParams.blackHoleParticleSpawnRadius * 0.278
-            for (let particleIndex = 0; particleIndex < positions.count; particleIndex += 1) {
-              const phase = particleData[particleIndex * 3]
-              const seed = particleData[particleIndex * 3 + 1]
-              const depth = particleData[particleIndex * 3 + 2]
-              const progress = (time * (blackHoleEffectParams.blackHoleParticleSinkSpeed + seed * 0.026) + seed) % 1
-              const radius = spawnRadius - progress * (spawnRadius - 0.14)
-              const angle = phase + time * blackHoleEffectParams.blackHoleParticleOrbitSpeed * (0.8 + seed * 0.5)
-              positions.setXYZ(
-                particleIndex,
-                Math.cos(angle) * radius,
-                Math.sin(angle) * radius * (0.68 + seed * 0.12),
-                depth * (1 - progress * 0.8),
-              )
-            }
-            positions.needsUpdate = true
-            thread.visible = true
-            return
-          }
-          if (!(thread instanceof THREE.Line)) return
-          const material = (thread as THREE.Line).material as THREE.LineBasicMaterial
-          if (thread.userData.role === 'blackHoleCurrent') {
-            const position = (thread as THREE.Line).geometry.getAttribute('position') as THREE.BufferAttribute
-            const progressSpeed = thread.userData.flowSpeed ?? 0.08
-            const phase = thread.userData.phase ?? 0
-            const advance = time * progressSpeed * (1 + Math.sin(time * 0.11 + phase) * 0.07) + phase
-            const arcLength = thread.userData.arcLength ?? 1.4
-            const radius = thread.userData.radius ?? 1.08
-            const drift = thread.userData.drift ?? 0
-            const lensPhase = thread.userData.lensPhase ?? 0
-            for (let pointIndex = 0; pointIndex < position.count; pointIndex += 1) {
-              const portion = pointIndex / Math.max(1, position.count - 1) - 0.5
-              const angle = advance + portion * arcLength
-              const lensing = 1 + Math.sin(angle * 2 + lensPhase) * 0.012
-              position.setXYZ(
-                pointIndex,
-                Math.cos(angle) * radius * lensing,
-                Math.sin(angle) * radius + drift * Math.sin(angle * 3),
-                0.004,
-              )
-            }
-            position.needsUpdate = true
-            material.opacity = Math.max(0.18, (thread.userData.baseOpacity ?? 0.42) + Math.sin(time * 0.2 + (thread.userData.breathePhase ?? 0)) * 0.032)
-            return
-          }
-          material.opacity = Math.max(0.22, (thread.userData.baseOpacity ?? 0.5) + Math.sin(time * 0.2 + (thread.userData.offset ?? 0)) * 0.032)
-          thread.rotation.z = Math.sin(time * (thread.userData.speed ?? 0.014) * 0.32 + (thread.userData.offset ?? 0)) * 0.008
+        const intensity = blackHoleIntensities[index] ?? 0
+        const worldRadius = placeBlackHolePart(flow, occlusion)
+        const effectiveRadius = worldRadius * (1 - summonBlackHoleParams.coreShrinkWithGrip * intensity)
+        flow.scale.setScalar(effectiveRadius)
+        flow.children.forEach((child) => {
+          if (!(child instanceof THREE.Points)) return
+          const material = child.material as THREE.ShaderMaterial
+          material.uniforms.uTime.value = time
+          material.uniforms.uFlowRate.value = 0.55 + 1.15 * intensity
+          material.uniforms.uIntensity.value = 0.30 + 0.90 * intensity
+          material.uniforms.uProjFactor.value = renderer.domElement.height * 0.5 * camera.projectionMatrix.elements[5]
+          material.uniforms.uGroupScale.value = effectiveRadius
         })
       })
       const summonActive = appModeRef.current === 'summon'
@@ -2558,7 +2755,25 @@ export default function KnowledgeGraph3D({
         summonCallbacksRef.current.onSummonResultTargetChange?.(undefined)
       }
       renderer.autoClear = true
-      renderer.render(scene, camera)
+      if (summonActive && summonStage !== 'setup' && lensHoles.length > 0) {
+        const bufferSize = renderer.getDrawingBufferSize(new THREE.Vector2())
+        if (blackHoleLensTarget.width !== bufferSize.x || blackHoleLensTarget.height !== bufferSize.y) {
+          blackHoleLensTarget.setSize(bufferSize.x, bufferSize.y)
+        }
+        renderer.setRenderTarget(blackHoleLensTarget)
+        renderer.render(scene, camera)
+        renderer.setRenderTarget(null)
+        const holeUniforms = blackHoleLensMaterial.uniforms.uHoles.value as THREE.Vector4[]
+        for (let holeIndex = 0; holeIndex < holeUniforms.length; holeIndex += 1) {
+          const hole = lensHoles[holeIndex]
+          if (hole) holeUniforms[holeIndex].set(hole.x, hole.y, hole.radius, hole.strength)
+          else holeUniforms[holeIndex].set(0, 0, 0, 0)
+        }
+        blackHoleLensMaterial.uniforms.uAspect.value = renderer.domElement.clientWidth / Math.max(1, renderer.domElement.clientHeight)
+        renderer.render(blackHoleLensScene, blackHoleLensCamera)
+      } else {
+        renderer.render(scene, camera)
+      }
       if (summonActive && summonStage !== 'setup') {
         renderer.autoClear = false
         renderer.clearDepth()
@@ -2618,6 +2833,15 @@ export default function KnowledgeGraph3D({
         ;(core.material as THREE.Material).dispose()
       })
       summonBlackHoleCoreRef.current = []
+      summonBlackHolePhotonRingRef.current.forEach((ring) => {
+        ring.geometry.dispose()
+        ;(ring.material as THREE.Material).dispose()
+      })
+      summonBlackHolePhotonRingRef.current = []
+      summonBlackHoleStateRef.current = []
+      blackHoleLensTarget.dispose()
+      blackHoleLensQuad.geometry.dispose()
+      blackHoleLensMaterial.dispose()
       summonBlackHoleDistortionRef.current.forEach((distortion) => {
         distortion.geometry.dispose()
         ;(distortion.material as THREE.Material).dispose()
