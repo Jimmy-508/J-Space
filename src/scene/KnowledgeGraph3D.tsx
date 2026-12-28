@@ -967,12 +967,37 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
 
   if (kind === 'planet' || kind === 'moon') {
     bodyGradient(1.0, 0.4, 0.62)
+    // Family-level individuality for rocky worlds: the variant rolls
+    // alone only shuffled feature positions inside one statistical
+    // recipe. Each planet now rolls a dominant character (continent
+    // world / crater wilds / cloud-shrouded / balanced) and each moon
+    // its own (dense crater field / great basins / glowing fissures /
+    // smooth plains), applied as count multipliers below. No variant
+    // seed (the summon-star coarse path) keeps every multiplier at 1 -
+    // byte-identical output, as before.
+    const rockyFamily = hasVariant ? Math.floor(vrand() * 4) : -1
+    const PLANET_FAMILIES = [
+      { mottle: 1.3, cluster: 1.7, basin: 0.6, crater: 0.55, cloud: 0.8, cloudAlpha: 1 },
+      { mottle: 1, cluster: 0.45, basin: 1.5, crater: 1.7, cloud: 0.7, cloudAlpha: 1 },
+      { mottle: 1.1, cluster: 0.8, basin: 0.8, crater: 0.7, cloud: 2, cloudAlpha: 1.35 },
+      { mottle: 1, cluster: 1, basin: 1, crater: 1, cloud: 1, cloudAlpha: 1 },
+    ]
+    const MOON_FAMILIES = [
+      { mottle: 1, cluster: 1, basin: 0.8, crater: 1.6, cloud: 1, cloudAlpha: 1 },
+      { mottle: 1, cluster: 1, basin: 1.6, crater: 0.7, cloud: 1, cloudAlpha: 1 },
+      { mottle: 1.15, cluster: 1, basin: 1, crater: 1, cloud: 1, cloudAlpha: 1 },
+      { mottle: 1.35, cluster: 0.7, basin: 0.5, crater: 0.35, cloud: 1, cloudAlpha: 1 },
+    ]
+    const famMul = rockyFamily < 0
+      ? { mottle: 1, cluster: 1, basin: 1, crater: 1, cloud: 1, cloudAlpha: 1 }
+      : (kind === 'planet' ? PLANET_FAMILIES[rockyFamily] : MOON_FAMILIES[rockyFamily])
+    const famBasinScale = kind === 'moon' && rockyFamily === 1 ? 1.3 : 1
     // Coarse variant (summon stars): features are painted fewer, larger and
     // stronger so they survive minification at gameplay distance, where a
     // star is only ~50-110 px across. The default path (main-graph nodes)
     // keeps the original fine detail and identical rand() consumption.
     // Continents / terrain masses: soft mottling in both maps.
-    for (let index = 0; index < (coarse ? 16 : Math.round(34 * vDensity)); index += 1) {
+    for (let index = 0; index < (coarse ? 16 : Math.round(34 * vDensity * famMul.mottle)); index += 1) {
       const x = rand() * width
       const y = height * 0.14 + rand() * height * 0.72
       const radius = (16 + rand() * 74) * S * (coarse ? 1.8 : 1)
@@ -991,7 +1016,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
       }
     }
     // Landmass clusters: overlapping blobs form defined continents.
-    for (let cluster = 0; cluster < Math.round(7 * vClusterScale); cluster += 1) {
+    for (let cluster = 0; cluster < Math.round(7 * vClusterScale * famMul.cluster); cluster += 1) {
       const cx = rand() * width
       const cy = height * 0.16 + rand() * height * 0.68
       const lighten = rand() > 0.4
@@ -1013,10 +1038,10 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
     // watermark" that stayed visible at every distance no matter how
     // good the bump bowl underneath was. Directional light/shadow
     // across the bowl is the bump map's job (below).
-    for (let index = 0; index < (coarse ? 12 : Math.round(15 * vCraterCount)); index += 1) {
+    for (let index = 0; index < (coarse ? 12 : Math.round(15 * vCraterCount * famMul.basin)); index += 1) {
       const x = rand() * width
       const y = height * 0.1 + rand() * height * 0.8
-      const radius = (9 + rand() * 17) * S * (coarse ? 1.9 : vCraterScale)
+      const radius = (9 + rand() * 17) * S * (coarse ? 1.9 : vCraterScale * famBasinScale)
       const floorAlpha = coarse ? 0.3 + rand() * 0.14 : 0.22 + rand() * 0.12
       const bowlShade = ctx.createRadialGradient(x, y, radius * 0.08, x, y, radius * 1.22)
       bowlShade.addColorStop(0, `rgba(0, 0, 0, ${floorAlpha})`)
@@ -1035,7 +1060,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
       bumpCtx.fillRect(x - radius, y - radius, radius * 2, radius * 2)
     }
     // Crater field.
-    for (let index = 0; index < (coarse ? 70 : Math.round(150 * vDensity)); index += 1) {
+    for (let index = 0; index < (coarse ? 70 : Math.round(150 * vDensity * famMul.crater)); index += 1) {
       const x = rand() * width
       const y = height * 0.08 + rand() * height * 0.84
       const radius = coarse ? (2.6 + rand() * rand() * 11) * S : (1.4 + rand() * rand() * 6.2) * S
@@ -1075,12 +1100,12 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
     if (kind === 'planet') {
       // Cloud wisps: thin stretched veils, almost no relief.
       ctx.globalCompositeOperation = 'screen'
-      for (let index = 0; index < (coarse ? 11 : Math.round(15 * vCloudScale)); index += 1) {
+      for (let index = 0; index < (coarse ? 11 : Math.round(15 * vCloudScale * famMul.cloud)); index += 1) {
         const x = rand() * width
         const y = height * 0.12 + rand() * height * 0.76
         const length = (40 + rand() * 130) * S * (coarse ? 1.25 : 1)
         const gradient = ctx.createRadialGradient(x, y, 0, x, y, length)
-        gradient.addColorStop(0, toRgba(halo, coarse ? 0.09 + rand() * 0.08 : 0.05 + rand() * 0.06))
+        gradient.addColorStop(0, toRgba(halo, (coarse ? 0.09 + rand() * 0.08 : 0.05 + rand() * 0.06) * famMul.cloudAlpha))
         gradient.addColorStop(1, 'rgba(0, 0, 0, 0)')
         ctx.save()
         ctx.translate(x, y)
@@ -1108,7 +1133,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
       bumpCtx.fillStyle = capBump
       bumpCtx.fillRect(0, 0, width, height * 0.16)
     }
-    if (kind === 'moon' && vMoonGlowCracks) {
+    if (kind === 'moon' && (vMoonGlowCracks || rockyFamily === 2)) {
       // A minority of moons carry faint glowing fissures (the same map
       // drives the emissive channel, so the cracks shimmer softly).
       for (let index = 0; index < 6; index += 1) {
@@ -1131,58 +1156,221 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
       }
     }
   } else if (kind === 'gas') {
-    bodyGradient(1.02, 0.45, 0.66)
-    // Horizontal cloud bands with wavy edges, drawn in short segments.
-    const bandCount = Math.max(9, Math.round((20 + Math.floor(rand() * 5)) * vBandScale))
-    const bandHeight = height / bandCount
-    for (let band = 0; band < bandCount; band += 1) {
-      const phase = rand() * Math.PI * 2
-      const amp = (1 + rand() * 3.4) * S
-      const tint = band % 3 === 0 ? halo : band % 3 === 1 ? glow : core.clone().multiplyScalar(0.7)
-      const alpha = 0.17 + rand() * 0.24
-      ctx.fillStyle = toRgba(tint, alpha)
-      const shade = band % 2 === 0 ? 168 : 96
-      bumpCtx.fillStyle = `rgba(${shade}, ${shade}, ${shade}, 0.2)`
-      for (let x = 0; x < width; x += 32 * S) {
-        const wobble = Math.sin((x / width) * Math.PI * 4 + phase) * amp
-        ctx.fillRect(x, band * bandHeight + wobble, 32 * S + 1, bandHeight + 1)
-        bumpCtx.fillRect(x, band * bandHeight + wobble, 32 * S + 1, bandHeight + 1)
+    // Website worlds: FIVE pattern families, assigned per node from the
+    // variant stream - mottled cloud masses, soft unequal bands, an
+    // off-centre vortex storm, broken speckle fields, and horizontal
+    // flow streaks. The old single recipe (uniform horizontal bands on
+    // every amber giant) made a dozen website nodes read as one wall
+    // of identical wood-grain lollipops; the seeded variant rolls only
+    // shuffled band counts inside that one language, which is invisible
+    // at gameplay distance. Now any two website nodes in the same frame
+    // differ in pattern family AND in a per-node hue drift inside the
+    // amber family (gold / copper / ochre / olive-gold).
+    const gCore = core.clone()
+    const gGlow = glow.clone()
+    const gHalo = halo.clone()
+    if (hasVariant) {
+      const hueDrift = (vrand() - 0.5) * 0.075
+      const satDrift = (vrand() - 0.5) * 0.1
+      const lightDrift = (vrand() - 0.5) * 0.05
+      gCore.offsetHSL(hueDrift, satDrift, lightDrift)
+      gGlow.offsetHSL(hueDrift * 0.7, satDrift, lightDrift)
+      gHalo.offsetHSL(hueDrift * 0.5, satDrift * 0.6, lightDrift)
+    }
+    const gasBase = () => {
+      const body = ctx.createLinearGradient(0, 0, 0, height)
+      body.addColorStop(0, toRgba(gCore.clone().multiplyScalar(1.02), 1))
+      body.addColorStop(0.2, toRgba(gCore.clone().multiplyScalar(0.9), 1))
+      body.addColorStop(0.49, toRgba(gCore.clone().lerp(gGlow, 0.45), 1))
+      body.addColorStop(0.78, toRgba(gCore.clone().multiplyScalar(0.74), 1))
+      body.addColorStop(1, toRgba(gCore.clone().multiplyScalar(0.66), 1))
+      ctx.fillStyle = body
+      ctx.fillRect(0, 0, width, height)
+      bumpCtx.fillStyle = 'rgb(128, 128, 128)'
+      bumpCtx.fillRect(0, 0, width, height)
+    }
+    gasBase()
+    const gasFamily = hasVariant ? Math.floor(vrand() * 5) : 0
+    // Squashed soft blob (cloud puff / streak), with horizontal wrap.
+    const softBlob = (x: number, y: number, radius: number, tint: THREE.Color, alpha: number, squash: number) => {
+      ctx.save()
+      ctx.translate(x, y)
+      ctx.scale(1, squash)
+      ctx.translate(-x, -y)
+      blob(ctx, x, y, radius, toRgba(tint, alpha))
+      ctx.restore()
+      if (x < radius) {
+        ctx.save()
+        ctx.translate(x + width, y)
+        ctx.scale(1, squash)
+        ctx.translate(-(x + width), -y)
+        blob(ctx, x + width, y, radius, toRgba(tint, alpha * 0.8))
+        ctx.restore()
+      }
+      if (x > width - radius) {
+        ctx.save()
+        ctx.translate(x - width, y)
+        ctx.scale(1, squash)
+        ctx.translate(-(x - width), -y)
+        blob(ctx, x - width, y, radius, toRgba(tint, alpha * 0.8))
+        ctx.restore()
       }
     }
-    // Storm ovals.
-    for (let index = 0; index < 5; index += 1) {
-      const x = rand() * width
-      const y = height * 0.2 + rand() * height * 0.6
-      const radius = (16 + rand() * 30) * S
-      ctx.save()
-      ctx.translate(x, y)
-      ctx.scale(1, 0.42)
-      ctx.translate(-x, -y)
-      blob(ctx, x, y, radius, toRgba(index % 2 === 0 ? halo : core, 0.14 + rand() * 0.12))
-      ctx.restore()
-      blob(bumpCtx, x, y, radius * 0.5, `rgba(210, 210, 210, ${0.1 + rand() * 0.1})`)
+    const stormOval = (x: number, y: number, radius: number, tint: THREE.Color, alpha: number) => {
+      softBlob(x, y, radius, tint, alpha, 0.42)
+      blob(bumpCtx, x, y, radius * 0.5, `rgba(210, 210, 210, ${0.08 + rand() * 0.08})`)
     }
-    if (vGreatSpot) {
-      // One dominant storm system - the feature you recognise this
-      // particular giant by from across the graph.
-      const x = rand() * width
-      const y = height * 0.3 + rand() * height * 0.4
-      const radius = (44 + rand() * 30) * S
-      ctx.save()
-      ctx.translate(x, y)
-      ctx.scale(1, 0.42)
-      ctx.translate(-x, -y)
-      blob(ctx, x, y, radius, toRgba(halo, 0.2 + rand() * 0.08))
-      blob(ctx, x, y, radius * 0.55, toRgba(core, 0.16 + rand() * 0.08))
-      ctx.restore()
-      blob(bumpCtx, x, y, radius * 0.4, `rgba(215, 215, 215, ${0.12 + rand() * 0.08})`)
+    if (gasFamily === 0) {
+      // Mottled cloud masses: big soft puffs in three tints, no
+      // banding anywhere - the anti-wood-grain family.
+      const tints = [gGlow, gHalo, gCore.clone().multiplyScalar(0.68), gGlow.clone().lerp(gHalo, 0.5)]
+      const puffs = 24 + Math.floor(rand() * 10)
+      for (let index = 0; index < puffs; index += 1) {
+        const x = rand() * width
+        const y = rand() * height
+        const radius = (26 + rand() * 72) * S
+        const tint = tints[index % tints.length]
+        softBlob(x, y, radius, tint, 0.1 + rand() * 0.15, 0.5 + rand() * 0.35)
+        const shade = 148 + Math.floor(rand() * 44)
+        blob(bumpCtx, x, y, radius * 0.8, `rgba(${shade}, ${shade}, ${shade}, ${0.1 + rand() * 0.1})`)
+      }
+      for (let index = 0; index < 38; index += 1) {
+        const x = rand() * width
+        const y = rand() * height
+        const radius = (8 + rand() * 22) * S
+        softBlob(x, y, radius, tints[Math.floor(rand() * tints.length)], 0.08 + rand() * 0.1, 0.55 + rand() * 0.3)
+      }
+      const ovals = Math.floor(rand() * 3)
+      for (let index = 0; index < ovals; index += 1) {
+        stormOval(rand() * width, height * 0.2 + rand() * height * 0.6, (14 + rand() * 24) * S, index % 2 === 0 ? gHalo : gCore, 0.12 + rand() * 0.1)
+      }
+    } else if (gasFamily === 1) {
+      // Soft bands, but per-node in every dimension the old recipe held
+      // constant: few-wide or many-narrow, UNEQUAL band heights, a
+      // per-band diagonal slope, and a per-node contrast level.
+      const wide = rand() < 0.55
+      const targetCount = wide ? 5 + Math.floor(rand() * 3) : 11 + Math.floor(rand() * 5)
+      const contrast = 0.13 + rand() * 0.19
+      const tints = [gHalo, gGlow, gCore.clone().multiplyScalar(0.7)]
+      let y = 0
+      let band = 0
+      while (y < height && band < targetCount + 4) {
+        const bandHeight = (height / targetCount) * (0.5 + rand() * 1.15)
+        const phase = rand() * Math.PI * 2
+        const amp = (1 + rand() * 3.2) * S
+        const slope = (rand() - 0.5) * 0.1
+        const tint = tints[band % tints.length]
+        const alpha = contrast * (0.65 + rand() * 0.6)
+        ctx.fillStyle = toRgba(tint, alpha)
+        const shade = band % 2 === 0 ? 164 : 100
+        bumpCtx.fillStyle = `rgba(${shade}, ${shade}, ${shade}, 0.13)`
+        for (let x = 0; x < width; x += 32 * S) {
+          const wobble = Math.sin((x / width) * Math.PI * 4 + phase) * amp + slope * x
+          ctx.fillRect(x, y + wobble, 32 * S + 1, bandHeight + 1)
+          bumpCtx.fillRect(x, y + wobble, 32 * S + 1, bandHeight + 1)
+        }
+        y += bandHeight
+        band += 1
+      }
+      const ovals = 1 + Math.floor(rand() * 3)
+      for (let index = 0; index < ovals; index += 1) {
+        stormOval(rand() * width, height * 0.2 + rand() * height * 0.6, (13 + rand() * 24) * S, index % 2 === 0 ? gHalo : gCore, 0.11 + rand() * 0.1)
+      }
+    } else if (gasFamily === 2) {
+      // Vortex storm: a faint mottled field and ONE dominant spiral
+      // storm placed off-centre (a centred spiral is the candy swirl
+      // being abolished), arms unwinding outward and fading.
+      for (let index = 0; index < 9; index += 1) {
+        softBlob(rand() * width, rand() * height, (34 + rand() * 60) * S, index % 2 === 0 ? gGlow : gHalo, 0.05 + rand() * 0.05, 0.6)
+      }
+      const drawVortex = (vx: number, vy: number, vRadius: number, strength: number) => {
+        const armTints = [gHalo, gGlow.clone().lerp(gHalo, 0.4), gGlow]
+        for (let arm = 0; arm < 3; arm += 1) {
+          const armPhase = (arm / 3) * Math.PI * 2 + rand() * 0.6
+          const steps = 24
+          for (let step = 0; step < steps; step += 1) {
+            const t = step / steps
+            const angle = armPhase + t * 4.1
+            const dist = (4 + t * vRadius)
+            const x = vx + Math.cos(angle) * dist
+            const y = vy + Math.sin(angle) * dist * 0.55
+            const radius = (4 + t * 17 + rand() * 5) * S * (vRadius / (66 * S))
+            softBlob(x, y, radius, armTints[arm % armTints.length], strength * (0.2 * (1 - t * 0.55) + 0.03), 0.62)
+            blob(bumpCtx, x, y, radius, `rgba(168, 168, 168, ${0.08 + rand() * 0.07})`)
+          }
+        }
+        blob(ctx, vx, vy, vRadius * 0.34, toRgba(gHalo, strength * 0.34))
+        blob(ctx, vx, vy, vRadius * 0.17, toRgba(gGlow, strength * 0.26))
+        blob(bumpCtx, vx, vy, vRadius * 0.3, `rgba(205, 205, 205, ${0.1 + rand() * 0.08})`)
+      }
+      drawVortex(width * (0.22 + rand() * 0.56), height * (0.3 + rand() * 0.4), (48 + rand() * 36) * S, 1)
+      if (rand() < 0.35) {
+        drawVortex(rand() * width, height * (0.2 + rand() * 0.6), (22 + rand() * 16) * S, 0.7)
+      }
+    } else if (gasFamily === 3) {
+      // Broken speckle field: hundreds of small shards and short
+      // dashes over a barely-there band wash - a granular, fractured
+      // skin with no long horizontal structure at all.
+      for (let band = 0; band < 3; band += 1) {
+        ctx.fillStyle = toRgba(band % 2 === 0 ? gGlow : gHalo, 0.05)
+        ctx.fillRect(0, (height / 3) * band, width, height / 3)
+      }
+      const tints = [gHalo, gGlow, gCore.clone().multiplyScalar(0.66)]
+      for (let index = 0; index < 240; index += 1) {
+        const x = rand() * width
+        const y = rand() * height
+        const tint = tints[Math.floor(rand() * tints.length)]
+        const alpha = 0.08 + rand() * 0.13
+        if (rand() < 0.45) {
+          // Short dash shard.
+          ctx.save()
+          ctx.translate(x, y)
+          ctx.rotate((rand() - 0.5) * 0.5)
+          ctx.fillStyle = toRgba(tint, alpha)
+          ctx.fillRect(-(4 + rand() * 9) * S, -0.9 * S, (8 + rand() * 18) * S, 1.8 * S)
+          ctx.restore()
+        } else {
+          const radius = (1.6 + rand() * rand() * 7) * S
+          blob(ctx, x, y, radius, toRgba(tint, alpha))
+        }
+        if (index % 3 === 0) {
+          const shade = 96 + Math.floor(rand() * 90)
+          blob(bumpCtx, x, y, (2 + rand() * 5) * S, `rgba(${shade}, ${shade}, ${shade}, 0.16)`)
+        }
+      }
+      for (let index = 0; index < 14; index += 1) {
+        softBlob(rand() * width, rand() * height, (10 + rand() * 15) * S, tints[index % tints.length], 0.07 + rand() * 0.07, 0.5)
+      }
+    } else {
+      // Flow streaks: long thin currents drifting horizontally at
+      // scattered latitudes, layered over two whisper bands - motion
+      // lines, not stacked planks.
+      for (let band = 0; band < 2; band += 1) {
+        ctx.fillStyle = toRgba(band % 2 === 0 ? gGlow : gHalo, 0.05)
+        ctx.fillRect(0, height * (0.18 + band * 0.42), width, height * 0.3)
+      }
+      const streaks = 30 + Math.floor(rand() * 12)
+      for (let index = 0; index < streaks; index += 1) {
+        const x = rand() * width
+        const y = rand() * height
+        const length = (90 + rand() * 180) * S
+        const tint = index % 2 === 0 ? gHalo : gGlow
+        const alpha = 0.07 + rand() * 0.11
+        softBlob(x, y, length * 0.5, tint, alpha, 0.05 + rand() * 0.05)
+        softBlob(x + length * 0.32, y + (rand() - 0.5) * 7 * S, length * 0.3, tint, alpha * 0.7, 0.05 + rand() * 0.04)
+        blob(bumpCtx, x, y, length * 0.4, `rgba(150, 150, 150, 0.05)`)
+      }
+      const ovals = Math.floor(rand() * 2)
+      for (let index = 0; index < ovals; index += 1) {
+        stormOval(rand() * width, height * 0.25 + rand() * height * 0.5, (12 + rand() * 18) * S, gHalo, 0.1 + rand() * 0.08)
+      }
     }
-    // Fine band shimmer.
-    for (let index = 0; index < 900; index += 1) {
+    // Fine shimmer shared by all five families.
+    for (let index = 0; index < 320; index += 1) {
       const x = rand() * width
       const y = rand() * height
-      ctx.fillStyle = rand() > 0.5 ? toRgba(halo, 0.05) : 'rgba(0, 0, 0, 0.05)'
-      ctx.fillRect(x, y, (6 + rand() * 22) * S, 1.1 * S)
+      ctx.fillStyle = rand() > 0.5 ? toRgba(gHalo, 0.045) : 'rgba(0, 0, 0, 0.045)'
+      ctx.fillRect(x, y, (5 + rand() * 18) * S, 1.1 * S)
     }
   } else if (kind === 'ice') {
     // Pale crystalline base, mostly halo/white with a cool core tint.
@@ -1194,16 +1382,23 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
     ctx.fillRect(0, 0, width, height)
     bumpCtx.fillStyle = 'rgb(150, 150, 150)'
     bumpCtx.fillRect(0, 0, width, height)
-    for (let index = 0; index < 20; index += 1) {
+    // Ice families: dense crack web / broad plates with few thick
+    // cracks / mottled frost with a light crack dusting.
+    const iceFamily = hasVariant ? Math.floor(vrand() * 3) : -1
+    const iceCrackMul = iceFamily === 0 ? 1.7 : iceFamily === 1 ? 0.45 : iceFamily === 2 ? 0.8 : 1
+    const iceCrackWidth = iceFamily === 1 ? 1.7 : 1
+    const iceBlobCount = iceFamily === 1 ? 24 : iceFamily === 2 ? 36 : 20
+    const iceBlobScale = iceFamily === 1 ? 1.4 : 1
+    for (let index = 0; index < iceBlobCount; index += 1) {
       const x = rand() * width
       const y = rand() * height
-      const radius = (20 + rand() * 60) * S
+      const radius = (20 + rand() * 60) * S * iceBlobScale
       blob(ctx, x, y, radius, toRgba(rand() > 0.5 ? halo : core, 0.05 + rand() * 0.07))
       blob(bumpCtx, x, y, radius, `rgba(178, 178, 178, ${0.12 + rand() * 0.14})`)
     }
     // Crack network: branching random walks, bright ice line over a soft
     // shadow; the bump map carves them in.
-    for (let index = 0; index < Math.round(46 * vCrackScale); index += 1) {
+    for (let index = 0; index < Math.round(46 * vCrackScale * iceCrackMul); index += 1) {
       let x = rand() * width
       let y = rand() * height
       let angle = rand() * Math.PI * 2
@@ -1230,9 +1425,9 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
         target.lineWidth = lineWidth
         target.stroke()
       }
-      drawWalk(ctx, toRgba(core, 0.28), 2.4 * S, 0.8 * S)
-      drawWalk(ctx, 'rgba(255, 255, 255, 0.5)', 1.3 * S, 0)
-      drawWalk(bumpCtx, 'rgba(40, 40, 40, 0.55)', 2 * S, 0)
+      drawWalk(ctx, toRgba(core, 0.28), 2.4 * S * iceCrackWidth, 0.8 * S)
+      drawWalk(ctx, 'rgba(255, 255, 255, 0.5)', 1.3 * S * iceCrackWidth, 0)
+      drawWalk(bumpCtx, 'rgba(40, 40, 40, 0.55)', 2 * S * iceCrackWidth, 0)
     }
     // Sparkle specks.
     for (let index = 0; index < 700; index += 1) {
@@ -1294,16 +1489,33 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
     ctx.fillRect(0, 0, width, height)
     bumpCtx.fillStyle = 'rgb(128, 128, 128)'
     bumpCtx.fillRect(0, 0, width, height)
-    for (let index = 0; index < Math.round(13 * vFaculaeScale); index += 1) {
+    // Star families: fine-grained / coarse-grained / faculae-and-lane
+    // stars - granule SIZE CLASS is the dominant read at distance, so
+    // it is rolled in classes, not as a continuous nudge.
+    const starFamily = hasVariant ? Math.floor(vrand() * 3) : -1
+    const starGranuleMul = starFamily === 0 ? 0.62 : starFamily === 1 ? 1.55 : 1
+    const starGranuleCount = starFamily === 0 ? 6000 : starFamily === 1 ? 4200 : 5200
+    const starFaculaeMul = starFamily === 0 ? 0.7 : starFamily === 1 ? 1.1 : starFamily === 2 ? 1.9 : 1
+    for (let index = 0; index < Math.round(13 * vFaculaeScale * starFaculaeMul); index += 1) {
       const x = rand() * width
       const y = rand() * height
       const radius = (26 + rand() * 70) * S
       blob(ctx, x, y, radius, toRgba(halo, 0.1 + rand() * 0.13))
     }
-    for (let index = 0; index < 5200; index += 1) {
+    if (starFamily === 2) {
+      // Dark convection lanes between the bright faculae patches.
+      for (let index = 0; index < 7; index += 1) {
+        const x = rand() * width
+        const y = rand() * height
+        const radius = (20 + rand() * 42) * S
+        blob(ctx, x, y, radius, toRgba(core, 0.13 + rand() * 0.08))
+        blob(bumpCtx, x, y, radius, `rgba(70, 70, 70, ${0.14 + rand() * 0.1})`)
+      }
+    }
+    for (let index = 0; index < starGranuleCount; index += 1) {
       const x = rand() * width
       const y = rand() * height
-      const radius = (0.6 + rand() * 2.1) * S * vGranuleScale
+      const radius = (0.6 + rand() * 2.1) * S * vGranuleScale * starGranuleMul
       const bright = rand() > 0.42
       ctx.beginPath()
       ctx.arc(x, y, radius, 0, Math.PI * 2)
@@ -4373,42 +4585,48 @@ export default function KnowledgeGraph3D({
       }
       if (selectedId && node.id === selectedId) {
         const color = getNodeColor(node)
-        const halo = new THREE.Mesh(new THREE.SphereGeometry(isCluster ? 1.42 : 1.02, 28, 18), makeHaloMaterial(color, 0.24))
+        // Selection feedback, sized RELATIVE to the node body. The old
+        // set used absolute radii (a 1.02 halo sphere and two rings at
+        // 0.76-1.13 with a 0.72 pulse range) around bodies of radius
+        // 0.28-0.74: the two fat concentric rings swept out to ~4x the
+        // body radius and washed straight over neighbouring nodes and
+        // their labels - the "block that covers the text" on device.
+        // Now: a modest halo shell hugging the body, a soft flare at
+        // body scale, and ONE thin ring sitting on the silhouette.
+        const halo = new THREE.Mesh(new THREE.SphereGeometry(nodeRadius * 1.3, 28, 18), makeHaloMaterial(color, 0.18))
         halo.position.copy(mesh.position)
-        halo.userData = { nodeId: node.id, baseOpacity: 0.26, baseScale: 1, scaleRange: 0.2, speed: 0.75, fade: 0.25 }
+        halo.userData = { nodeId: node.id, baseOpacity: 0.17, baseScale: 1, scaleRange: 0.05, speed: 0.75, fade: 0.25 }
         selectedEffectsRef.current.push(halo)
         group.add(halo)
         const wakeFlare = new THREE.Sprite(new THREE.SpriteMaterial({
           map: softDiscTexture,
           color,
-          opacity: 0.28,
+          opacity: 0.22,
           transparent: true,
           blending: THREE.AdditiveBlending,
           depthWrite: false,
         }))
         wakeFlare.position.copy(mesh.position)
-        wakeFlare.scale.setScalar(isCluster ? 2.4 : 1.78)
-        wakeFlare.userData = { nodeId: node.id, baseOpacity: 0.24, baseScale: isCluster ? 2.2 : 1.62, scaleRange: 0.32, speed: 0.62, fade: 0.42, faceCamera: true }
+        wakeFlare.scale.setScalar(nodeRadius * 2.5)
+        wakeFlare.userData = { nodeId: node.id, baseOpacity: 0.2, baseScale: nodeRadius * 2.4, scaleRange: nodeRadius * 0.14, speed: 0.62, fade: 0.42, faceCamera: true }
         selectedEffectsRef.current.push(wakeFlare)
         group.add(wakeFlare)
-        ;[0, 1].forEach((ringIndex) => {
-          const ring = new THREE.Mesh(
-            new THREE.RingGeometry(isCluster ? 1.02 : 0.76, isCluster ? 1.13 : 0.88, 64),
-            makeHaloMaterial(color, ringIndex === 0 ? 0.3 : 0.2),
-          )
-          ring.position.copy(mesh.position)
-          ring.userData = {
-            nodeId: node.id,
-            baseOpacity: ringIndex === 0 ? 0.26 : 0.18,
-            baseScale: 1.05 + ringIndex * 0.34,
-            scaleRange: 0.72,
-            speed: 0.5 + ringIndex * 0.14,
-            fade: 0.92,
-            faceCamera: true,
-          }
-          selectedEffectsRef.current.push(ring)
-          group.add(ring)
-        })
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(nodeRadius * 1.09, nodeRadius * 1.17, 64),
+          makeHaloMaterial(color, 0.5),
+        )
+        ring.position.copy(mesh.position)
+        ring.userData = {
+          nodeId: node.id,
+          baseOpacity: 0.5,
+          baseScale: 1,
+          scaleRange: 0.03,
+          speed: 0.6,
+          fade: 0.18,
+          faceCamera: true,
+        }
+        selectedEffectsRef.current.push(ring)
+        group.add(ring)
       } else if (selectedId && relatedIds.has(node.id)) {
         const relatedHalo = new THREE.Mesh(new THREE.SphereGeometry(isCluster ? 0.96 : hasContent ? 0.72 : 0.56, 18, 12), makeHaloMaterial(typeColors[node.type], 0.14))
         relatedHalo.position.copy(mesh.position)
