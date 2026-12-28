@@ -1031,7 +1031,7 @@ export default function KnowledgeGraph3D({
     const x = canvasRect.left + (projected.x * 0.5 + 0.5) * canvasRect.width
     const y = canvasRect.top + (-projected.y * 0.5 + 0.5) * canvasRect.height
     const node = mesh.userData.node as KnowledgeNode | undefined
-    const colorHex = typeColors[node?.type ?? 'topic'] ?? typeColors.topic
+    const colorHex = getNodeColor(node)
     onSelectionJourneyRef.current?.({
       nodeId: selectedId,
       color: `#${colorHex.toString(16).padStart(6, '0')}`,

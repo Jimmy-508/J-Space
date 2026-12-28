@@ -470,6 +470,8 @@ export default function App() {
   const [selectionJourney, setSelectionJourney] = useState<SelectionJourneyRequest>()
   const [drawerGlow, setDrawerGlow] = useState<{ key: number; color: string; symbol: string }>()
   const journeyKeyRef = useRef(0)
+  const summonJourneyAnchorRef = useRef<{ color: string; point: { x: number; y: number } } | undefined>(undefined)
+  const appModeRef = useRef<AppMode>('universe')
   const [gestureEnabled, setGestureEnabled] = useState(false)
   const [hands, setHands] = useState<TrackedHand[]>([])
   const [gestureStatus, setGestureStatus] = useState<GestureStatus>(() => emptyGestureStatus())
@@ -629,6 +631,18 @@ export default function App() {
     setViewerNodeId(undefined)
     setViewerLoadState('idle')
   }, [])
+  const startSelectionJourney = useCallback((node: KnowledgeNode, color: string, point: { x: number; y: number }) => {
+    journeyKeyRef.current += 1
+    setDrawerGlow(undefined)
+    setSelectionJourney({
+      key: journeyKeyRef.current,
+      nodeId: node.id,
+      color,
+      symbol: NODE_TYPE_LABELS[node.type].charAt(0),
+      start: point,
+    })
+  }, [])
+
   const selectNode = useCallback((node: KnowledgeNode, source: Exclude<SelectionSource, undefined>) => {
     if (isSystemNode(node)) {
       if (appMode !== 'universe' || pendingSummonTransition) {
@@ -661,6 +675,10 @@ export default function App() {
         window.clearTimeout(summonExitTimerRef.current)
         summonExitTimerRef.current = undefined
       }
+      const summonAnchor = summonJourneyAnchorRef.current
+      if (summonAnchor) {
+        startSelectionJourney(node, summonAnchor.color, summonAnchor.point)
+      }
       setPendingSummonTransition(true)
       setTransitionTitle('summon')
       setAppMode('transition-to-summon')
@@ -681,24 +699,20 @@ export default function App() {
     setFocusId(node.id)
     setSelectionSource(source)
     setViewerNodeId(node.contentType === 'image' && !!node.imageUrl ? node.id : undefined)
-  }, [appMode, pendingSummonTransition])
+  }, [appMode, pendingSummonTransition, startSelectionJourney])
 
   const handleSelectionJourney = useCallback((info: { nodeId: string; color: string; point: { x: number; y: number } }) => {
+    if (info.nodeId === SUMMON_NODE_ID) {
+      summonJourneyAnchorRef.current = { color: info.color, point: info.point }
+    }
     if (appMode !== 'universe') return
     const node = renderedData.nodes.find((item) => item.id === info.nodeId)
-    if (!node || isSystemNode(node)) return
-    journeyKeyRef.current += 1
-    setDrawerGlow(undefined)
-    setSelectionJourney({
-      key: journeyKeyRef.current,
-      nodeId: info.nodeId,
-      color: info.color,
-      symbol: NODE_TYPE_LABELS[node.type].charAt(0),
-      start: info.point,
-    })
-  }, [appMode, renderedData.nodes])
+    if (!node || (isSystemNode(node) && node.id !== SUMMON_NODE_ID)) return
+    startSelectionJourney(node, info.color, info.point)
+  }, [appMode, renderedData.nodes, startSelectionJourney])
 
   const handleJourneyArrive = useCallback((journey: SelectionJourneyRequest) => {
+    if (appModeRef.current !== 'universe') return
     setDrawerGlow({ key: journey.key, color: journey.color, symbol: journey.symbol })
   }, [])
 
@@ -995,6 +1009,10 @@ export default function App() {
     setAdminPassword('')
     setAdminLoginError('')
   }, [])
+
+  useEffect(() => {
+    appModeRef.current = appMode
+  }, [appMode])
 
   useEffect(() => {
     selectedIdRef.current = selectedId
