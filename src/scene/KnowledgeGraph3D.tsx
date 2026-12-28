@@ -2010,6 +2010,9 @@ const createSummonAtmosphereMaterial = (color: THREE.Color, strength: number) =>
 
 const createSummonCelestialGeometry = (radius: number) => new THREE.SphereGeometry(radius, 64, 48)
 
+const screenHitScratchWorld = new THREE.Vector3()
+const screenHitScratchProjected = new THREE.Vector3()
+
 const getScreenHit = (
   screenPoint: { x: number; y: number },
   meshes: Map<string, THREE.Mesh>,
@@ -2021,22 +2024,21 @@ const getScreenHit = (
   const viewportHeight = renderer.domElement.clientHeight
   const projectionScale = renderer.domElement.height / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)))
   meshes.forEach((mesh, id) => {
-    const world = new THREE.Vector3()
-    mesh.getWorldPosition(world)
-    const projected = world.clone().project(camera)
+    mesh.getWorldPosition(screenHitScratchWorld)
+    const projected = screenHitScratchProjected.copy(screenHitScratchWorld).project(camera)
     if (projected.z < -1 || projected.z > 1) return
     const sx = (projected.x * 0.5 + 0.5) * viewportWidth
     const sy = (-projected.y * 0.5 + 0.5) * viewportHeight
     const node = mesh.userData.node as KnowledgeNode
     const radius = getKnowledgeNodeRadius(node)
-    const screenRadius = (radius / Math.max(1, camera.position.distanceTo(world))) * projectionScale
+    const screenRadius = (radius / Math.max(1, camera.position.distanceTo(screenHitScratchWorld))) * projectionScale
     const hitRadius = Math.max(24, screenRadius + 18)
     const distance = Math.hypot(screenPoint.x - sx, screenPoint.y - sy)
     if (distance <= hitRadius && distance < best.distance) {
       best.id = id
       best.node = node
       best.distance = distance
-      best.world.copy(world)
+      best.world.copy(screenHitScratchWorld)
       best.screenRadius = screenRadius
     }
   })
@@ -2055,13 +2057,12 @@ const getScreenSummonHit = (
   let best: { id: string; distance: number } | undefined
   meshes.forEach((mesh, id) => {
     if (!mesh.visible) return
-    const world = new THREE.Vector3()
-    mesh.getWorldPosition(world)
-    const projected = world.clone().project(camera)
+    mesh.getWorldPosition(screenHitScratchWorld)
+    const projected = screenHitScratchProjected.copy(screenHitScratchWorld).project(camera)
     if (projected.z < -1 || projected.z > 1) return
     const sx = (projected.x * 0.5 + 0.5) * viewportWidth
     const sy = (-projected.y * 0.5 + 0.5) * viewportHeight
-    const screenRadius = (0.52 / Math.max(1, camera.position.distanceTo(world))) * projectionScale
+    const screenRadius = (0.52 / Math.max(1, camera.position.distanceTo(screenHitScratchWorld))) * projectionScale
     const hitRadius = Math.max(28, screenRadius + 22)
     const distance = Math.hypot(screenPoint.x - sx, screenPoint.y - sy)
     if (distance <= hitRadius && (!best || distance < best.distance)) best = { id, distance }
@@ -2271,6 +2272,10 @@ export default function KnowledgeGraph3D({
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null)
   const imageViewerRef = useRef<ImageContentViewer3D | null>(null)
   const nodeMeshesRef = useRef<Map<string, THREE.Mesh>>(new Map())
+  // Cached array view of nodeMeshesRef for raycast hit tests, refreshed
+  // by the node build effect - spreading the map on every pointermove
+  // allocated a fresh array per event.
+  const nodeMeshArrayRef = useRef<THREE.Mesh[]>([])
   const summonMeshesRef = useRef<Map<string, THREE.Mesh>>(new Map())
   const resolvedSummonMeshesRef = useRef<Map<string, THREE.Mesh>>(new Map())
   const summonEffectsRef = useRef<THREE.Object3D[]>([])
@@ -4319,6 +4324,7 @@ export default function KnowledgeGraph3D({
     if (!group) return
     group.clear()
     nodeMeshesRef.current.clear()
+    nodeMeshArrayRef.current = []
     linkObjectsRef.current = []
     selectedEffectsRef.current = []
     contentMarkersRef.current = []
@@ -4885,7 +4891,639 @@ export default function KnowledgeGraph3D({
       labelSpritesRef.current.push(label)
       group.add(label)
     })
+    nodeMeshArrayRef.current = [...nodeMeshesRef.current.values()]
   }, [data, layout, selectedId, softDiscTexture, gasGiantRingTexture])
+
+  type SummonStarStateFlags = {
+    resolved: boolean
+    clearing: boolean
+    inactive: boolean
+    holding: boolean
+    armed: boolean
+    isSelected: boolean
+  }
+  type SummonStarRecord = {
+    id: string
+    root: THREE.Group
+    core: THREE.Mesh
+    atmosphereMaterial: THREE.ShaderMaterial
+    aura: THREE.Sprite
+    dust: THREE.Points
+    dustColor: number
+    auraMaterial: THREE.SpriteMaterial
+    motes: THREE.Sprite[]
+    palette: (typeof summonStarPalettes)[number]
+    paletteIndex: number
+    phase: number
+    size: number
+    visualSeed: number
+    stateKey: string
+    selectedChildren?: THREE.Object3D[]
+    ripple?: THREE.Sprite
+    holdChildren?: THREE.Object3D[]
+    glowFlare?: THREE.Sprite
+    resolvedChildren?: THREE.Object3D[]
+    resolvedFor?: number
+  }
+  const summonStarRecordsRef = useRef(new Map<string, SummonStarRecord>())
+
+  const applySummonRenderOrder = (object: THREE.Object3D) => {
+    object.traverse((child) => {
+      if (!(child instanceof THREE.Mesh || child instanceof THREE.Sprite || child instanceof THREE.Line)) return
+      child.renderOrder = child.userData.role === 'core'
+        ? 20
+        : child.userData.role === 'resolvedLabel'
+          ? 38
+          : child.userData.role === 'summonSelectedCorona'
+            ? 32
+            : child.userData.role === 'summonSelectedStarburst'
+              ? 33
+              : child.userData.role === 'summonSelectedDust'
+                ? 34
+                : child.userData.role === 'summonSelectionRipple'
+                  ? 35
+                  : 30
+    })
+  }
+
+  const summonStateColors = (flags: SummonStarStateFlags, palette: (typeof summonStarPalettes)[number]) => ({
+    glowColor: flags.inactive ? 0xc0b59c : flags.holding ? 0xffd48a : flags.armed ? 0xffba5d : palette.glow,
+    haloColor: flags.inactive ? 0xd8ceb3 : flags.holding ? 0xffe9bc : flags.armed ? 0xffd48a : palette.halo,
+    coreEmissiveIntensity: flags.inactive ? 0.45 : flags.holding ? 0.88 : flags.armed ? 1.18 : flags.isSelected ? 1.22 : 1.16,
+  })
+
+  const createSummonCoreMaterial = (
+    surfaceTexture: (typeof summonCelestialTextures)[number],
+    flags: SummonStarStateFlags,
+    palette: (typeof summonStarPalettes)[number],
+  ) => {
+    const { glowColor, haloColor, coreEmissiveIntensity } = summonStateColors(flags, palette)
+    const coreColor = flags.inactive ? 0x7f7f88 : flags.holding ? 0xfff1bf : flags.armed ? 0xffe0a3 : palette.core
+    // Matte planet, not a glass marble: no transmission / clearcoat /
+    // iridescence, high roughness, and relief from the seeded bump map.
+    // The day/night split is done in the shader patch below (crisper
+    // terminator, no more pow25 mirror highlight); the limb glow moved
+    // out into the atmosphere shell added after the core.
+    const coreMaterial = new THREE.MeshStandardMaterial({
+      map: surfaceTexture.map,
+      bumpMap: surfaceTexture.bumpMap,
+      bumpScale: 1.7,
+      roughnessMap: surfaceTexture.roughnessMap,
+      color: flags.inactive ? coreColor : 0xffffff,
+      emissive: glowColor,
+      // Terrain-mapped emissive, same as the main-graph bodies: the
+      // state glow follows the surface relief instead of veiling the
+      // whole disc in one flat luminous wash. A flat emissive (no
+      // emissiveMap) is what made these opaque, depth-writing solids
+      // READ as translucent glass bubbles on device - the body
+      // itself never had an alpha source (transparent: false,
+      // opacity 1, depthWrite on, no alpha in the shader patch),
+      // and rear stars / numerals already occluded against it.
+      emissiveMap: surfaceTexture.map,
+      emissiveIntensity: coreEmissiveIntensity,
+      roughness: 0.94,
+      metalness: 0,
+      transparent: false,
+      opacity: 1,
+      depthWrite: true,
+      fog: false,
+    })
+    const rimColor = new THREE.Color(haloColor)
+    coreMaterial.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+          // Strong day/night shaping: a narrow terminator band and a deep
+          // night side give the sphere readable volume at any distance,
+          // not just up close.
+          float summonLight = dot(normalize(normal), normalize(vec3(-0.46, 0.58, 0.72)));
+          float summonDay = smoothstep(-0.22, 0.42, summonLight);
+          diffuseColor.rgb *= mix(vec3(0.33, 0.35, 0.46), vec3(1.66, 1.62, 1.52), summonDay);`,
+      )
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+          // The state emissive is modulated by the terrain albedo so the
+          // surface relief stays readable instead of being veiled by a
+          // flat glow (state colors and intensities themselves unchanged),
+          // and by the day factor so the night side sinks instead of
+          // glowing as a flat disc. Redesign floors: the old modulation
+          // (0.5 + 0.62 * luma, night 0.62) multiplied an already dark
+          // texture down to a fraction of itself - the body vanished
+          // and only the rim shell remained. Floors are raised so the
+          // terrain carries the disc at every distance.
+          totalEmissiveRadiance *= 0.74 + 0.38 * dot(diffuseColor.rgb, vec3(0.3333));
+          totalEmissiveRadiance *= mix(0.72, 1.14, summonDay);
+          float summonRim = pow(1.0 - clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0), 3.6);
+          float summonTranslucency = pow(1.0 - abs(summonLight), 2.4);
+          totalEmissiveRadiance += vec3(${rimColor.r.toFixed(4)}, ${rimColor.g.toFixed(4)}, ${rimColor.b.toFixed(4)}) * (summonRim * 0.17 + summonTranslucency * 0.045);`,
+      )
+    }
+    return { material: coreMaterial, coreEmissiveIntensity }
+  }
+
+  const buildSummonSelectedChildren = (record: SummonStarRecord, haloColor: number): THREE.Object3D[] => {
+    const { palette, phase, size } = record
+    const children: THREE.Object3D[] = []
+    const energyCorona = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: selectedCoronaTexture,
+      color: haloColor,
+      opacity: 0.59,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthTest: false,
+      depthWrite: false,
+    }))
+    const energyCoronaScaleX = size * 5.18
+    const energyCoronaScaleY = size * 4.82
+    energyCorona.scale.set(energyCoronaScaleX, energyCoronaScaleY, 1)
+    energyCorona.userData = {
+      role: 'summonSelectedCorona',
+      baseScaleX: energyCoronaScaleX,
+      baseScaleY: energyCoronaScaleY,
+      baseOpacity: 0.59,
+      rotationOffset: phase * 0.08,
+      rotationSpeed: 0.014,
+    }
+    children.push(energyCorona)
+
+    const starburst = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: selectedStarburstTexture,
+      color: palette.particle,
+      opacity: 0.45,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthTest: false,
+      depthWrite: false,
+    }))
+    const starburstScaleX = size * 4.35
+    const starburstScaleY = size * 4.08
+    starburst.scale.set(starburstScaleX, starburstScaleY, 1)
+    starburst.userData = {
+      role: 'summonSelectedStarburst',
+      baseScaleX: starburstScaleX,
+      baseScaleY: starburstScaleY,
+      baseOpacity: 0.45,
+      rotationOffset: phase * 0.12,
+    }
+    children.push(starburst)
+
+    Array.from({ length: 11 }).forEach((_, dustIndex) => {
+      const dust = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: softDiscTexture,
+        color: dustIndex % 3 === 0 ? palette.particle : haloColor,
+        opacity: 0.22 + (dustIndex % 2) * 0.04,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthTest: false,
+        depthWrite: false,
+      }))
+      const angle = phase * 0.17 + dustIndex * 1.83 + Math.sin(dustIndex * 1.9) * 0.32
+      const baseScale = size * (0.057 + (dustIndex % 3) * 0.015)
+      const outerRadius = size * (2.05 + (dustIndex % 4) * 0.18)
+      const innerRadius = size * (1.16 + (dustIndex % 3) * 0.12)
+      dust.position.set(Math.cos(angle) * outerRadius, Math.sin(angle) * outerRadius * (0.82 + (dustIndex % 2) * 0.08), 0.42)
+      dust.scale.setScalar(baseScale)
+      dust.userData = {
+        role: 'summonSelectedDust',
+        angle,
+        ellipse: 0.78 + (dustIndex % 2) * 0.08,
+        outerRadius,
+        innerRadius,
+        depth: dustIndex % 2 === 0 ? 0.5 : -0.2,
+        baseScale,
+        baseOpacity: 0.22 + (dustIndex % 2) * 0.04,
+        speed: 0.12 + (dustIndex % 3) * 0.035,
+        duration: 5.6 + (dustIndex % 4) * 0.65,
+        offset: dustIndex * 0.79,
+      }
+      children.push(dust)
+    })
+    return children
+  }
+
+  const buildSummonRipple = (record: SummonStarRecord, haloColor: number): THREE.Sprite => {
+    const ripple = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: selectedCoronaTexture,
+      color: haloColor,
+      opacity: 0.48,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthTest: false,
+      depthWrite: false,
+    }))
+    const rippleScale = record.size * 2.1
+    ripple.scale.setScalar(rippleScale)
+    ripple.userData = {
+      role: 'summonSelectionRipple',
+      baseScale: rippleScale,
+      baseOpacity: 0.48,
+      duration: 0.62,
+      createdAt: performance.now() * 0.001,
+    }
+    return ripple
+  }
+
+  const buildSummonHoldChildren = (record: SummonStarRecord): THREE.Object3D[] => {
+    const { palette, phase, size } = record
+    const children: THREE.Object3D[] = []
+    const companion = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: softDiscTexture,
+      color: palette.particle,
+      opacity: 0.24,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }))
+    companion.position.set(Math.sin(phase) * 0.58, Math.cos(phase * 1.7) * 0.42, 0)
+    companion.scale.setScalar(0.42)
+    companion.userData = { role: 'holdingParticle' }
+    children.push(companion)
+
+    const holdOrbit = new THREE.Object3D()
+    holdOrbit.userData = { role: 'holdParticles', speed: 0.022 }
+    Array.from({ length: 24 }).forEach((_, particleIndex) => {
+      const particle = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: softDiscTexture,
+        color: particleIndex % 3 === 0 ? 0xfff3ce : palette.particle,
+        opacity: 0.66,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }))
+      const angle = phase + particleIndex * 2.399 + Math.sin(particleIndex * 1.7) * 0.32
+      const radius = size + 0.8 + (particleIndex % 6) * 0.13
+      const baseScale = 0.115 + (particleIndex % 5) * 0.018
+      particle.position.set(Math.cos(angle) * radius, Math.sin(angle) * radius * (0.68 + (particleIndex % 4) * 0.08), 0.04)
+      particle.scale.setScalar(baseScale)
+      particle.userData = {
+        role: 'holdParticle',
+        angle,
+        radius,
+        baseScale,
+        speed: 1.15 + (particleIndex % 7) * 0.18,
+        squeeze: 0.74 + (particleIndex % 5) * 0.035,
+        ellipse: 0.68 + (particleIndex % 4) * 0.08,
+        offset: phase + particleIndex * 0.61,
+      }
+      holdOrbit.add(particle)
+    })
+    children.push(holdOrbit)
+
+    Array.from({ length: 7 }).forEach((_, gleamIndex) => {
+      const gleam = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: starFlareTexture,
+        color: gleamIndex % 2 === 0 ? 0xfff0bd : 0xcfeeff,
+        opacity: 0.26,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }))
+      const angle = phase + gleamIndex * 0.91
+      const radius = size + 0.62 + (gleamIndex % 3) * 0.16
+      gleam.position.set(Math.cos(angle) * radius, Math.sin(angle) * radius * 0.72, 0.16)
+      gleam.scale.setScalar(0.28 + (gleamIndex % 3) * 0.07)
+      gleam.userData = {
+        role: 'holdGleam',
+        angle,
+        radius,
+        baseScale: 0.28 + (gleamIndex % 3) * 0.07,
+        speed: 1.4 + gleamIndex * 0.12,
+      }
+      children.push(gleam)
+    })
+
+    Array.from({ length: 8 }).forEach((_, tendrilIndex) => {
+      const angle = phase + tendrilIndex * 0.785 + Math.sin(tendrilIndex) * 0.18
+      const outer = size + 1.25 + (tendrilIndex % 3) * 0.18
+      const inner = size * 0.28
+      const tendrilGeometry = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(Math.cos(angle) * outer, Math.sin(angle) * outer * 0.76, 0.03),
+        new THREE.Vector3(Math.cos(angle + 0.22) * (outer * 0.55), Math.sin(angle + 0.22) * (outer * 0.42), 0.06),
+        new THREE.Vector3(Math.cos(angle + 0.5) * inner, Math.sin(angle + 0.5) * inner, 0.1),
+      ])
+      const tendril = new THREE.Line(tendrilGeometry, new THREE.LineBasicMaterial({
+        color: tendrilIndex % 2 === 0 ? 0xffe7b0 : palette.particle,
+        transparent: true,
+        opacity: 0.28,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }))
+      tendril.userData = { role: 'holdTendril', speed: 0.006 + tendrilIndex * 0.0015, offset: tendrilIndex * 0.73 }
+      children.push(tendril)
+    })
+    return children
+  }
+
+  const buildSummonGlowFlare = (record: SummonStarRecord, haloColor: number, flags: SummonStarStateFlags): THREE.Sprite => {
+    const baseOpacity = flags.inactive ? 0.12 : flags.holding ? 0.78 : 0.68
+    const baseScale = (flags.inactive ? 1.15 : flags.holding ? 2.35 : 2.5) + record.visualSeed * 0.18
+    const flare = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: softDiscTexture,
+      color: haloColor,
+      opacity: baseOpacity,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }))
+    flare.scale.setScalar(baseScale)
+    flare.userData = {
+      role: 'coreGlow',
+      baseOpacity,
+      baseScaleX: baseScale,
+      baseScaleY: baseScale,
+      speed: 0.84,
+    }
+    return flare
+  }
+
+  const buildSummonResolvedChildren = (record: SummonStarRecord, star: SummonStar, haloColor: number): THREE.Object3D[] => {
+    const { palette, phase, size } = record
+    const children: THREE.Object3D[] = []
+    const resolved = star.status === 'resolved'
+    const clearing = star.status === 'clearing'
+    const resolvedAge = star.resolvedAt ? Math.max(0, (performance.now() - star.resolvedAt) / 1000) : 99
+    const ringRadius = size + 0.18
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(ringRadius, ringRadius + 0.025, 64),
+      makeHaloMaterial(haloColor, 0.16),
+    )
+    ring.userData = {
+      role: 'resolvedRing',
+      baseOpacity: 0.16,
+    }
+    ring.rotation.z = phase
+    children.push(ring)
+
+    const emberRing = new THREE.Mesh(
+      new THREE.RingGeometry(size + 0.32, size + 0.345, 48),
+      makeHaloMaterial(0xd6c49d, 0.12),
+    )
+    emberRing.userData = { role: 'resolvedRing' }
+    emberRing.rotation.z = -phase * 0.4
+    children.push(emberRing)
+    if (resolved && resolvedAge < 0.82) {
+      ;[0, 0.12].forEach((delay, waveIndex) => {
+        const shockwave = new THREE.Mesh(
+          new THREE.RingGeometry(0.58 + waveIndex * 0.18, 0.82 + waveIndex * 0.24, 88),
+          makeHaloMaterial(waveIndex === 0 ? 0xffdc92 : 0x9be8ff, waveIndex === 0 ? 0.64 : 0.38),
+        )
+        shockwave.userData = { role: 'shockwave', createdAt: star.resolvedAt, delay }
+        children.push(shockwave)
+      })
+      Array.from({ length: 16 }).forEach((_, burstIndex) => {
+        const angle = phase + burstIndex * 2.399 + Math.sin(burstIndex * 1.3) * 0.18
+        const distance = size * (0.95 + (burstIndex % 7) * 0.16)
+        const spark = new THREE.Sprite(new THREE.SpriteMaterial({
+          map: softDiscTexture,
+          color: burstIndex % 4 === 0 ? 0xffe2aa : palette.particle,
+          opacity: 0.7,
+          transparent: true,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        }))
+        const baseX = Math.cos(angle) * distance
+        const baseY = Math.sin(angle) * distance
+        spark.position.set(baseX, baseY, 0.08)
+        spark.scale.setScalar(0.13 + (burstIndex % 6) * 0.026)
+        spark.userData = { role: 'burstSpark', createdAt: star.resolvedAt, angle, speed: 2.1 + (burstIndex % 7) * 0.28, baseX, baseY }
+        children.push(spark)
+        if (burstIndex % 4 === 0) {
+          const streakGeometry = new THREE.BufferGeometry().setFromPoints([
+            new THREE.Vector3(Math.cos(angle) * distance * 0.72, Math.sin(angle) * distance * 0.72, 0.06),
+            new THREE.Vector3(Math.cos(angle) * distance * 1.72, Math.sin(angle) * distance * 1.72, 0.06),
+          ])
+          const streak = new THREE.Line(streakGeometry, new THREE.LineBasicMaterial({
+            color: burstIndex % 4 === 0 ? 0xffe2aa : palette.particle,
+            transparent: true,
+            opacity: 0.42,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          }))
+          streak.userData = { role: 'burstStreak', createdAt: star.resolvedAt }
+          children.push(streak)
+        }
+      })
+    }
+    const label = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: createSummonNumeralTexture(String(star.number)),
+      transparent: true,
+      opacity: clearing ? 0.44 : resolvedAge < 1.45 ? 0 : 1,
+      depthWrite: false,
+      // The drawn number sits just in front of its own (opaque) core,
+      // so it stays readable on its own star, but a star in front of
+      // it now occludes it like any other label - no more numbers
+      // shining through a nearer planet.
+      depthTest: true,
+    }))
+    // Same proportions as the main-graph node labels (width 2.22R,
+    // height 1.08R): the number reads at the same scale as a node
+    // title instead of shrinking into a small tag. The animation
+    // loop anchors it on the sphere's face, exactly like node
+    // labels - see the resolvedLabel branch.
+    const labelWidth = Math.max(0.78, size * 2.22)
+    const labelHeight = Math.max(0.39, size * 1.08)
+    label.position.set(0, 0, size * 1.12 + 0.02)
+    label.scale.set(labelWidth, labelHeight, 1)
+    label.userData = { role: 'resolvedLabel', createdAt: star.resolvedAt, baseWidth: labelWidth, baseHeight: labelHeight, starSize: size }
+    children.push(label)
+    return children
+  }
+
+  const detachSummonChildren = (record: SummonStarRecord, children: THREE.Object3D[] | undefined) => {
+    if (!children) return
+    children.forEach((child) => {
+      record.root.remove(child)
+      disposeObject(child)
+    })
+  }
+
+  // Applies one star's interactive state to its already-built body.
+  // Everything the old full rebuild produced for a state is reproduced
+  // here: the core material is the only piece recreated (its shader
+  // patch bakes the state rim tint), and only for the star whose state
+  // actually changed; every other star is untouched.
+  const applySummonStarState = (
+    record: SummonStarRecord,
+    star: SummonStar,
+    selectedId: string | undefined,
+    armedId: string | undefined,
+    holdingId: string | undefined,
+  ) => {
+    const resolved = star.status === 'resolved'
+    const clearing = star.status === 'clearing'
+    const flags: SummonStarStateFlags = {
+      resolved,
+      clearing,
+      inactive: resolved || clearing,
+      holding: star.id === holdingId,
+      armed: star.id === armedId || star.status === 'armed',
+      isSelected: star.id === selectedId,
+    }
+    const { palette, size, visualSeed } = record
+    const { haloColor } = summonStateColors(flags, palette)
+    const stateKey = flags.inactive
+      ? (flags.clearing ? 'clearing' : 'resolved')
+      : flags.holding ? 'holding' : flags.armed ? 'armed' : flags.isSelected ? 'selected' : 'idle'
+
+    record.root.userData.holding = flags.holding
+    record.root.userData.resolved = flags.resolved
+    record.root.userData.resolvedAge = star.resolvedAt ? Math.max(0, (performance.now() - star.resolvedAt) / 1000) : 99
+    record.root.userData.clearing = flags.clearing
+    record.root.userData.clearingAt = star.clearingAt ? star.clearingAt / 1000 : undefined
+    record.root.userData.clearingAge = star.clearingAt ? Math.max(0, (performance.now() - star.clearingAt) / 1000) : 0
+
+    if (record.stateKey !== stateKey) {
+      record.stateKey = stateKey
+      const surfaceTexture = summonCelestialTextures[record.paletteIndex]
+      const { material, coreEmissiveIntensity } = createSummonCoreMaterial(surfaceTexture, flags, palette)
+      const oldMaterial = record.core.material as THREE.Material
+      record.core.material = material
+      record.core.userData.baseEmissiveIntensity = coreEmissiveIntensity
+      oldMaterial.dispose()
+      // The stardust halo bakes its colour into vertex colours, so it
+      // is recreated in the new halo colour (one small Points object);
+      // the old material/geometry are disposed here and stay harmless
+      // entries in the structural disposal lists (dispose is
+      // idempotent in three.js).
+      if (record.dustColor !== haloColor) {
+        const oldDust = record.dust
+        const newDust = createBodyDust(
+          record.size,
+          haloColor,
+          `${record.id}:dust`,
+          (material) => summonDustMaterialsRef.current.push(material),
+          (geometry) => summonDustGeometriesRef.current.push(geometry),
+        )
+        const dustParent = oldDust.parent
+        if (dustParent) {
+          dustParent.remove(oldDust)
+          dustParent.add(newDust)
+        }
+        oldDust.geometry.dispose()
+        ;(oldDust.material as THREE.Material).dispose()
+        record.dust = newDust
+        record.dustColor = haloColor
+      }
+      if (flags.inactive) {
+        summonMeshesRef.current.delete(record.id)
+        resolvedSummonMeshesRef.current.set(record.id, record.core)
+      } else {
+        resolvedSummonMeshesRef.current.delete(record.id)
+        summonMeshesRef.current.set(record.id, record.core)
+      }
+    }
+
+    record.atmosphereMaterial.uniforms.uColor.value.setHex(haloColor)
+    record.atmosphereMaterial.uniforms.uStrength.value = flags.inactive ? 0.1 : flags.holding ? 0.6 : flags.armed ? 0.5 : flags.isSelected ? 0.45 : 0.2
+
+    // Idle stars keep a much fainter, tighter aura so the solid body
+    // leads; selected / armed / holding keep their established presence.
+    const auraOpacity = flags.inactive ? 0.1 : flags.holding ? 0.46 : flags.armed ? 0.38 : flags.isSelected ? 0.24 : 0.2
+    const auraScale = size * (flags.inactive ? 1.9 : flags.holding ? 3.4 : flags.armed ? 3.15 : flags.isSelected ? 2.32 : 2.05)
+    record.auraMaterial.color.setHex(haloColor)
+    record.auraMaterial.opacity = auraOpacity
+    record.aura.scale.setScalar(auraScale)
+    record.aura.userData.baseScale = auraScale
+    record.aura.userData.baseOpacity = auraOpacity
+
+    // Motes are built at the maximum count (12); lower-count states
+    // simply hide the tail, exactly the sprites a rebuild would omit.
+    const moteCount = flags.inactive ? 2 : flags.holding ? 12 : flags.armed ? 10 : 3
+    const moteOpacity = flags.inactive ? 0.18 : flags.holding ? 0.78 : flags.armed ? 0.64 : 0.32
+    record.motes.forEach((mote, moteIndex) => {
+      mote.visible = moteIndex < moteCount
+      mote.userData.baseOpacity = moteOpacity
+      ;(mote.material as THREE.SpriteMaterial).opacity = moteOpacity
+    })
+
+    if (flags.isSelected) {
+      if (!record.selectedChildren) {
+        record.selectedChildren = buildSummonSelectedChildren(record, haloColor)
+        record.selectedChildren.forEach((child) => {
+          record.root.add(child)
+          applySummonRenderOrder(child)
+        })
+      }
+      if (selectedSummonRippleIdRef.current !== record.id) {
+        selectedSummonRippleIdRef.current = record.id
+        if (record.ripple) {
+          record.root.remove(record.ripple)
+          disposeObject(record.ripple)
+        }
+        record.ripple = buildSummonRipple(record, haloColor)
+        record.root.add(record.ripple)
+        applySummonRenderOrder(record.ripple)
+      }
+    } else if (record.selectedChildren || record.ripple) {
+      detachSummonChildren(record, record.selectedChildren)
+      record.selectedChildren = undefined
+      if (record.ripple) {
+        record.root.remove(record.ripple)
+        disposeObject(record.ripple)
+        record.ripple = undefined
+      }
+    }
+
+    if (flags.holding) {
+      if (!record.holdChildren) {
+        record.holdChildren = buildSummonHoldChildren(record)
+        record.holdChildren.forEach((child) => {
+          record.root.add(child)
+          applySummonRenderOrder(child)
+        })
+      }
+    } else if (record.holdChildren) {
+      detachSummonChildren(record, record.holdChildren)
+      record.holdChildren = undefined
+    }
+
+    if (flags.inactive || flags.armed || flags.holding) {
+      if (!record.glowFlare) {
+        record.glowFlare = buildSummonGlowFlare(record, haloColor, flags)
+        record.root.add(record.glowFlare)
+        applySummonRenderOrder(record.glowFlare)
+      } else {
+        const flareOpacity = flags.inactive ? 0.12 : flags.holding ? 0.78 : 0.68
+        const flareScale = (flags.inactive ? 1.15 : flags.holding ? 2.35 : 2.5) + visualSeed * 0.18
+        const flareMaterial = record.glowFlare.material as THREE.SpriteMaterial
+        flareMaterial.color.setHex(haloColor)
+        flareMaterial.opacity = flareOpacity
+        record.glowFlare.scale.setScalar(flareScale)
+        record.glowFlare.userData.baseOpacity = flareOpacity
+        record.glowFlare.userData.baseScaleX = flareScale
+        record.glowFlare.userData.baseScaleY = flareScale
+      }
+    } else if (record.glowFlare) {
+      record.root.remove(record.glowFlare)
+      disposeObject(record.glowFlare)
+      record.glowFlare = undefined
+    }
+
+    if (flags.inactive) {
+      const resolvedFor = star.resolvedAt ?? 0
+      if (!record.resolvedChildren || record.resolvedFor !== resolvedFor) {
+        detachSummonChildren(record, record.resolvedChildren)
+        record.resolvedChildren = buildSummonResolvedChildren(record, star, haloColor)
+        record.resolvedFor = resolvedFor
+        record.resolvedChildren.forEach((child) => {
+          record.root.add(child)
+          applySummonRenderOrder(child)
+        })
+      }
+    } else if (record.resolvedChildren) {
+      detachSummonChildren(record, record.resolvedChildren)
+      record.resolvedChildren = undefined
+      record.resolvedFor = undefined
+    }
+  }
+
+  // Structural identity of the summon field: everything that requires
+  // real geometry work. Status / selection changes are NOT structural.
+  const summonStructureKey = useMemo(
+    () => summonStars.map((star) => `${star.id}:${star.number}:${star.position.join(',')}:${star.visualSeed ?? ''}`).join('|'),
+    [summonStars],
+  )
 
   useEffect(() => {
     const group = summonGroupRef.current
@@ -4899,6 +5537,7 @@ export default function KnowledgeGraph3D({
     summonDustGeometriesRef.current = []
     summonDustMaterialsRef.current.forEach((material) => material.dispose())
     summonDustMaterialsRef.current = []
+    summonStarRecordsRef.current.clear()
     if (appMode === 'universe' || summonStage === 'setup') {
       group.visible = false
       return
@@ -4917,83 +5556,11 @@ export default function KnowledgeGraph3D({
       const phase = visualSeed * Math.PI * 12.8
       const sizeTier = Math.floor(visualSeed * 17) % 3
       const size = [0.44, 0.62, 0.82][sizeTier] + (visualSeed - 0.5) * 0.05
-      const isSelected = star.id === selectedSummonStarId
-      const armed = star.id === armedSummonStarId || star.status === 'armed'
-      const holding = star.id === holdingSummonStarId
-      const resolved = star.status === 'resolved'
-      const clearing = star.status === 'clearing'
-      const resolvedAge = star.resolvedAt ? Math.max(0, (performance.now() - star.resolvedAt) / 1000) : 99
-      const clearingAge = star.clearingAt ? Math.max(0, (performance.now() - star.clearingAt) / 1000) : 0
-      const inactive = resolved || clearing
-      root.userData = { id: star.id, number: star.number, phase, startPosition, targetPosition, createdAt, deploying, holding, resolved, resolvedAge, clearing, clearingAt: star.clearingAt ? star.clearingAt / 1000 : undefined, clearingAge }
-      const coreColor = inactive ? 0x7f7f88 : holding ? 0xfff1bf : armed ? 0xffe0a3 : palette.core
-      const glowColor = inactive ? 0xc0b59c : holding ? 0xffd48a : armed ? 0xffba5d : palette.glow
-      const haloColor = inactive ? 0xd8ceb3 : holding ? 0xffe9bc : armed ? 0xffd48a : palette.halo
+      root.userData = { id: star.id, number: star.number, phase, startPosition, targetPosition, createdAt, deploying, holding: false, resolved: false, resolvedAge: 99, clearing: false, clearingAt: undefined, clearingAge: 0 }
+      const idleFlags: SummonStarStateFlags = { resolved: false, clearing: false, inactive: false, holding: false, armed: false, isSelected: false }
+      const { haloColor } = summonStateColors(idleFlags, palette)
       const surfaceTexture = summonCelestialTextures[paletteIndex]
-      const coreEmissiveIntensity = inactive ? 0.45 : holding ? 0.88 : armed ? 1.18 : isSelected ? 1.22 : 1.16
-      // Matte planet, not a glass marble: no transmission / clearcoat /
-      // iridescence, high roughness, and relief from the seeded bump map.
-      // The day/night split is done in the shader patch below (crisper
-      // terminator, no more pow25 mirror highlight); the limb glow moved
-      // out into the atmosphere shell added after the core.
-      const coreMaterial = new THREE.MeshStandardMaterial({
-        map: surfaceTexture.map,
-        bumpMap: surfaceTexture.bumpMap,
-        bumpScale: 1.7,
-        roughnessMap: surfaceTexture.roughnessMap,
-        color: inactive ? coreColor : 0xffffff,
-        emissive: glowColor,
-        // Terrain-mapped emissive, same as the main-graph bodies: the
-        // state glow follows the surface relief instead of veiling the
-        // whole disc in one flat luminous wash. A flat emissive (no
-        // emissiveMap) is what made these opaque, depth-writing solids
-        // READ as translucent glass bubbles on device - the body
-        // itself never had an alpha source (transparent: false,
-        // opacity 1, depthWrite on, no alpha in the shader patch),
-        // and rear stars / numerals already occluded against it.
-        emissiveMap: surfaceTexture.map,
-        emissiveIntensity: coreEmissiveIntensity,
-        roughness: 0.94,
-        metalness: 0,
-        transparent: false,
-        opacity: 1,
-        depthWrite: true,
-        fog: false,
-      })
-      const rimColor = new THREE.Color(haloColor)
-      coreMaterial.onBeforeCompile = (shader) => {
-        shader.fragmentShader = shader.fragmentShader.replace(
-          '#include <normal_fragment_maps>',
-          `#include <normal_fragment_maps>
-          // Strong day/night shaping: a narrow terminator band and a deep
-          // night side give the sphere readable volume at any distance,
-          // not just up close. Contrast widened this round (lit face up,
-          // night face down, terminator slightly narrower): brightness
-          // comes from the palette VALUE now, and this split is what
-          // keeps the brighter body from reading as a flat disc.
-          float summonLight = dot(normalize(normal), normalize(vec3(-0.46, 0.58, 0.72)));
-          float summonDay = smoothstep(-0.22, 0.42, summonLight);
-          diffuseColor.rgb *= mix(vec3(0.33, 0.35, 0.46), vec3(1.66, 1.62, 1.52), summonDay);`,
-        )
-        shader.fragmentShader = shader.fragmentShader.replace(
-          '#include <emissivemap_fragment>',
-          `#include <emissivemap_fragment>
-          // The state emissive is modulated by the terrain albedo so the
-          // surface relief stays readable instead of being veiled by a
-          // flat glow (state colors and intensities themselves unchanged),
-          // and by the day factor so the night side sinks instead of
-          // glowing as a flat disc. The day factor now spans wider
-          // (0.72 night / 1.14 day) to match the diffuse split, and the
-          // rim term carries silhouette separation against the dark
-          // background - contrast, not another flat floor raise (the
-          // palette value lift is what actually brightened the body).
-          totalEmissiveRadiance *= 0.74 + 0.38 * dot(diffuseColor.rgb, vec3(0.3333));
-          totalEmissiveRadiance *= mix(0.72, 1.14, summonDay);
-          float summonRim = pow(1.0 - clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0), 3.6);
-          float summonTranslucency = pow(1.0 - abs(summonLight), 2.4);
-          totalEmissiveRadiance += vec3(${rimColor.r.toFixed(4)}, ${rimColor.g.toFixed(4)}, ${rimColor.b.toFixed(4)}) * (summonRim * 0.17 + summonTranslucency * 0.045);`,
-        )
-      }
+      const { material: coreMaterial, coreEmissiveIntensity } = createSummonCoreMaterial(surfaceTexture, idleFlags, palette)
       const core = new THREE.Mesh(
         createSummonCelestialGeometry(size),
         coreMaterial,
@@ -5012,136 +5579,35 @@ export default function KnowledgeGraph3D({
         (geometry) => summonDustGeometriesRef.current.push(geometry),
       )
       root.add(starDust)
+      const atmosphereMaterial = createSummonAtmosphereMaterial(
+        new THREE.Color(haloColor),
+        0.2,
+      )
       const atmosphere = new THREE.Mesh(
         new THREE.SphereGeometry(size * 1.035, 40, 28),
-        createSummonAtmosphereMaterial(
-          new THREE.Color(haloColor),
-          inactive ? 0.1 : holding ? 0.6 : armed ? 0.5 : isSelected ? 0.45 : 0.2,
-        ),
+        atmosphereMaterial,
       )
       atmosphere.userData = { role: 'atmosphereShell' }
       root.add(atmosphere)
-      // Idle stars keep a much fainter, tighter aura so the solid body
-      // leads; selected / armed / holding keep their established presence.
-      const auraOpacity = inactive ? 0.1 : holding ? 0.46 : armed ? 0.38 : isSelected ? 0.24 : 0.2
-      const aura = new THREE.Sprite(new THREE.SpriteMaterial({
+      const auraMaterial = new THREE.SpriteMaterial({
         map: softDiscTexture,
         color: haloColor,
-        opacity: auraOpacity,
+        opacity: 0.2,
         transparent: true,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
-      }))
-      const auraScale = size * (inactive ? 1.9 : holding ? 3.4 : armed ? 3.15 : isSelected ? 2.32 : 2.05)
+      })
+      const aura = new THREE.Sprite(auraMaterial)
+      const auraScale = size * 2.05
       aura.scale.setScalar(auraScale)
-      aura.userData = { role: 'celestialAura', baseScale: auraScale, baseOpacity: auraOpacity }
+      aura.userData = { role: 'celestialAura', baseScale: auraScale, baseOpacity: 0.2 }
       root.add(aura)
-      if (isSelected) {
-        const energyCorona = new THREE.Sprite(new THREE.SpriteMaterial({
-          map: selectedCoronaTexture,
-          color: haloColor,
-          opacity: 0.59,
-          transparent: true,
-          blending: THREE.AdditiveBlending,
-          depthTest: false,
-          depthWrite: false,
-        }))
-        const energyCoronaScaleX = size * 5.18
-        const energyCoronaScaleY = size * 4.82
-        energyCorona.scale.set(energyCoronaScaleX, energyCoronaScaleY, 1)
-        energyCorona.userData = {
-          role: 'summonSelectedCorona',
-          baseScaleX: energyCoronaScaleX,
-          baseScaleY: energyCoronaScaleY,
-          baseOpacity: 0.59,
-          rotationOffset: phase * 0.08,
-          rotationSpeed: 0.014,
-        }
-        root.add(energyCorona)
-
-        const starburst = new THREE.Sprite(new THREE.SpriteMaterial({
-          map: selectedStarburstTexture,
-          color: palette.particle,
-          opacity: 0.45,
-          transparent: true,
-          blending: THREE.AdditiveBlending,
-          depthTest: false,
-          depthWrite: false,
-        }))
-        const starburstScaleX = size * 4.35
-        const starburstScaleY = size * 4.08
-        starburst.scale.set(starburstScaleX, starburstScaleY, 1)
-        starburst.userData = {
-          role: 'summonSelectedStarburst',
-          baseScaleX: starburstScaleX,
-          baseScaleY: starburstScaleY,
-          baseOpacity: 0.45,
-          rotationOffset: phase * 0.12,
-        }
-        root.add(starburst)
-
-        Array.from({ length: 11 }).forEach((_, dustIndex) => {
-          const dust = new THREE.Sprite(new THREE.SpriteMaterial({
-            map: softDiscTexture,
-            color: dustIndex % 3 === 0 ? palette.particle : haloColor,
-            opacity: 0.22 + (dustIndex % 2) * 0.04,
-            transparent: true,
-            blending: THREE.AdditiveBlending,
-            depthTest: false,
-            depthWrite: false,
-          }))
-          const angle = phase * 0.17 + dustIndex * 1.83 + Math.sin(dustIndex * 1.9) * 0.32
-          const baseScale = size * (0.057 + (dustIndex % 3) * 0.015)
-          const outerRadius = size * (2.05 + (dustIndex % 4) * 0.18)
-          const innerRadius = size * (1.16 + (dustIndex % 3) * 0.12)
-          dust.position.set(Math.cos(angle) * outerRadius, Math.sin(angle) * outerRadius * (0.82 + (dustIndex % 2) * 0.08), 0.42)
-          dust.scale.setScalar(baseScale)
-          dust.userData = {
-            role: 'summonSelectedDust',
-            angle,
-            ellipse: 0.78 + (dustIndex % 2) * 0.08,
-            outerRadius,
-            innerRadius,
-            depth: dustIndex % 2 === 0 ? 0.5 : -0.2,
-            baseScale,
-            baseOpacity: 0.22 + (dustIndex % 2) * 0.04,
-            speed: 0.12 + (dustIndex % 3) * 0.035,
-            duration: 5.6 + (dustIndex % 4) * 0.65,
-            offset: dustIndex * 0.79,
-          }
-          root.add(dust)
-        })
-
-        if (selectedSummonRippleIdRef.current !== star.id) {
-          selectedSummonRippleIdRef.current = star.id
-          const ripple = new THREE.Sprite(new THREE.SpriteMaterial({
-            map: selectedCoronaTexture,
-            color: haloColor,
-            opacity: 0.48,
-            transparent: true,
-            blending: THREE.AdditiveBlending,
-            depthTest: false,
-            depthWrite: false,
-          }))
-          const rippleScale = size * 2.1
-          ripple.scale.setScalar(rippleScale)
-          ripple.userData = {
-            role: 'summonSelectionRipple',
-            baseScale: rippleScale,
-            baseOpacity: 0.48,
-            duration: 0.62,
-            createdAt: performance.now() * 0.001,
-          }
-          root.add(ripple)
-        }
-      }
-      const moteCount = inactive ? 2 : holding ? 12 : armed ? 10 : 3
-      const moteOpacity = inactive ? 0.18 : holding ? 0.78 : armed ? 0.64 : 0.32
-      Array.from({ length: moteCount }).forEach((_, moteIndex) => {
+      const motes: THREE.Sprite[] = []
+      Array.from({ length: 12 }).forEach((_, moteIndex) => {
         const mote = new THREE.Sprite(new THREE.SpriteMaterial({
           map: softDiscTexture,
           color: moteIndex % 3 === 0 ? palette.particle : haloColor,
-          opacity: moteOpacity,
+          opacity: 0.32,
           transparent: true,
           blending: THREE.AdditiveBlending,
           depthWrite: false,
@@ -5150,201 +5616,11 @@ export default function KnowledgeGraph3D({
         const radius = size * (1.45 + (moteIndex % 3) * 0.23)
         mote.position.set(Math.cos(angle) * radius, Math.sin(angle) * radius * (0.72 + (moteIndex % 2) * 0.12), size * 0.34)
         mote.scale.setScalar(size * (0.12 + (moteIndex % 3) * 0.045))
-        mote.userData = { role: 'celestialMote', angle, radius, baseScale: mote.scale.x, baseOpacity: moteOpacity, speed: 0.32 + (moteIndex % 4) * 0.09, ellipse: 0.72 + (moteIndex % 2) * 0.12 }
+        mote.userData = { role: 'celestialMote', angle, radius, baseScale: mote.scale.x, baseOpacity: 0.32, speed: 0.32 + (moteIndex % 4) * 0.09, ellipse: 0.72 + (moteIndex % 2) * 0.12 }
+        mote.visible = moteIndex < 3
         root.add(mote)
+        motes.push(mote)
       })
-      if (inactive) {
-        const ringRadius = size + 0.18
-        const ring = new THREE.Mesh(
-          new THREE.RingGeometry(ringRadius, ringRadius + 0.025, 64),
-          makeHaloMaterial(haloColor, 0.16),
-        )
-        ring.userData = {
-          role: 'resolvedRing',
-          baseOpacity: 0.16,
-        }
-        ring.rotation.z = phase
-        root.add(ring)
-      }
-      if (inactive || armed || holding) {
-        const flare = new THREE.Sprite(new THREE.SpriteMaterial({
-          map: softDiscTexture,
-          color: haloColor,
-          opacity: inactive ? 0.12 : holding ? 0.78 : 0.68,
-          transparent: true,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        }))
-        flare.scale.setScalar((inactive ? 1.15 : holding ? 2.35 : 2.5) + visualSeed * 0.18)
-        flare.userData = {
-          role: 'coreGlow',
-          baseOpacity: inactive ? 0.12 : holding ? 0.78 : 0.68,
-          baseScaleX: (inactive ? 1.15 : holding ? 2.35 : 2.5) + visualSeed * 0.18,
-          baseScaleY: (inactive ? 1.15 : holding ? 2.35 : 2.5) + visualSeed * 0.18,
-          speed: 0.84,
-        }
-        root.add(flare)
-      }
-      if (holding) {
-        const companion = new THREE.Sprite(new THREE.SpriteMaterial({
-          map: softDiscTexture,
-          color: palette.particle,
-          opacity: 0.24,
-          transparent: true,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        }))
-        companion.position.set(Math.sin(phase) * 0.58, Math.cos(phase * 1.7) * 0.42, 0)
-        companion.scale.setScalar(0.42)
-        companion.userData = { role: 'holdingParticle' }
-        root.add(companion)
-      }
-      if (holding) {
-        const holdOrbit = new THREE.Object3D()
-        holdOrbit.userData = { role: 'holdParticles', speed: 0.022 }
-        Array.from({ length: 24 }).forEach((_, particleIndex) => {
-          const particle = new THREE.Sprite(new THREE.SpriteMaterial({
-            map: softDiscTexture,
-            color: particleIndex % 3 === 0 ? 0xfff3ce : palette.particle,
-            opacity: 0.66,
-            transparent: true,
-            blending: THREE.AdditiveBlending,
-            depthWrite: false,
-          }))
-          const angle = phase + particleIndex * 2.399 + Math.sin(particleIndex * 1.7) * 0.32
-          const radius = size + 0.8 + (particleIndex % 6) * 0.13
-          const baseScale = 0.115 + (particleIndex % 5) * 0.018
-          particle.position.set(Math.cos(angle) * radius, Math.sin(angle) * radius * (0.68 + (particleIndex % 4) * 0.08), 0.04)
-          particle.scale.setScalar(baseScale)
-          particle.userData = {
-            role: 'holdParticle',
-            angle,
-            radius,
-            baseScale,
-            speed: 1.15 + (particleIndex % 7) * 0.18,
-            squeeze: 0.74 + (particleIndex % 5) * 0.035,
-            ellipse: 0.68 + (particleIndex % 4) * 0.08,
-            offset: phase + particleIndex * 0.61,
-          }
-          holdOrbit.add(particle)
-        })
-        root.add(holdOrbit)
-        Array.from({ length: 7 }).forEach((_, gleamIndex) => {
-          const gleam = new THREE.Sprite(new THREE.SpriteMaterial({
-            map: starFlareTexture,
-            color: gleamIndex % 2 === 0 ? 0xfff0bd : 0xcfeeff,
-            opacity: 0.26,
-            transparent: true,
-            blending: THREE.AdditiveBlending,
-            depthWrite: false,
-          }))
-          const angle = phase + gleamIndex * 0.91
-          const radius = size + 0.62 + (gleamIndex % 3) * 0.16
-          gleam.position.set(Math.cos(angle) * radius, Math.sin(angle) * radius * 0.72, 0.16)
-          gleam.scale.setScalar(0.28 + (gleamIndex % 3) * 0.07)
-          gleam.userData = {
-            role: 'holdGleam',
-            angle,
-            radius,
-            baseScale: 0.28 + (gleamIndex % 3) * 0.07,
-            speed: 1.4 + gleamIndex * 0.12,
-          }
-          root.add(gleam)
-        })
-        Array.from({ length: 8 }).forEach((_, tendrilIndex) => {
-          const angle = phase + tendrilIndex * 0.785 + Math.sin(tendrilIndex) * 0.18
-          const outer = size + 1.25 + (tendrilIndex % 3) * 0.18
-          const inner = size * 0.28
-          const tendrilGeometry = new THREE.BufferGeometry().setFromPoints([
-            new THREE.Vector3(Math.cos(angle) * outer, Math.sin(angle) * outer * 0.76, 0.03),
-            new THREE.Vector3(Math.cos(angle + 0.22) * (outer * 0.55), Math.sin(angle + 0.22) * (outer * 0.42), 0.06),
-            new THREE.Vector3(Math.cos(angle + 0.5) * inner, Math.sin(angle + 0.5) * inner, 0.1),
-          ])
-          const tendril = new THREE.Line(tendrilGeometry, new THREE.LineBasicMaterial({
-            color: tendrilIndex % 2 === 0 ? 0xffe7b0 : palette.particle,
-            transparent: true,
-            opacity: 0.28,
-            blending: THREE.AdditiveBlending,
-            depthWrite: false,
-          }))
-          tendril.userData = { role: 'holdTendril', speed: 0.006 + tendrilIndex * 0.0015, offset: tendrilIndex * 0.73 }
-          root.add(tendril)
-        })
-      }
-      if (inactive) {
-        const emberRing = new THREE.Mesh(
-          new THREE.RingGeometry(size + 0.32, size + 0.345, 48),
-          makeHaloMaterial(0xd6c49d, 0.12),
-        )
-        emberRing.userData = { role: 'resolvedRing' }
-        emberRing.rotation.z = -phase * 0.4
-        root.add(emberRing)
-        if (resolved && resolvedAge < 0.82) {
-          ;[0, 0.12].forEach((delay, waveIndex) => {
-            const shockwave = new THREE.Mesh(
-              new THREE.RingGeometry(0.58 + waveIndex * 0.18, 0.82 + waveIndex * 0.24, 88),
-              makeHaloMaterial(waveIndex === 0 ? 0xffdc92 : 0x9be8ff, waveIndex === 0 ? 0.64 : 0.38),
-            )
-            shockwave.userData = { role: 'shockwave', createdAt: star.resolvedAt, delay }
-            root.add(shockwave)
-          })
-          Array.from({ length: 16 }).forEach((_, burstIndex) => {
-            const angle = phase + burstIndex * 2.399 + Math.sin(burstIndex * 1.3) * 0.18
-            const distance = size * (0.95 + (burstIndex % 7) * 0.16)
-            const spark = new THREE.Sprite(new THREE.SpriteMaterial({
-              map: softDiscTexture,
-              color: burstIndex % 4 === 0 ? 0xffe2aa : palette.particle,
-              opacity: 0.7,
-              transparent: true,
-              blending: THREE.AdditiveBlending,
-              depthWrite: false,
-            }))
-            const baseX = Math.cos(angle) * distance
-            const baseY = Math.sin(angle) * distance
-            spark.position.set(baseX, baseY, 0.08)
-            spark.scale.setScalar(0.13 + (burstIndex % 6) * 0.026)
-            spark.userData = { role: 'burstSpark', createdAt: star.resolvedAt, angle, speed: 2.1 + (burstIndex % 7) * 0.28, baseX, baseY }
-            root.add(spark)
-            if (burstIndex % 4 === 0) {
-              const streakGeometry = new THREE.BufferGeometry().setFromPoints([
-                new THREE.Vector3(Math.cos(angle) * distance * 0.72, Math.sin(angle) * distance * 0.72, 0.06),
-                new THREE.Vector3(Math.cos(angle) * distance * 1.72, Math.sin(angle) * distance * 1.72, 0.06),
-              ])
-              const streak = new THREE.Line(streakGeometry, new THREE.LineBasicMaterial({
-                color: burstIndex % 4 === 0 ? 0xffe2aa : palette.particle,
-                transparent: true,
-                opacity: 0.42,
-                blending: THREE.AdditiveBlending,
-                depthWrite: false,
-              }))
-              streak.userData = { role: 'burstStreak', createdAt: star.resolvedAt }
-              root.add(streak)
-            }
-          })
-        }
-        const label = new THREE.Sprite(new THREE.SpriteMaterial({
-          map: createSummonNumeralTexture(String(star.number)),
-          transparent: true,
-          opacity: clearing ? 0.44 : resolvedAge < 1.45 ? 0 : 1,
-          depthWrite: false,
-          // The drawn number sits just in front of its own (opaque) core,
-          // so it stays readable on its own star, but a star in front of
-          // it now occludes it like any other label - no more numbers
-          // shining through a nearer planet.
-          depthTest: true,
-        }))
-        // Same proportions as the main-graph node labels (width 2.22R,
-        // height 1.08R): the number reads at the same scale as a node
-        // title instead of shrinking into a small tag. The animation
-        // loop anchors it on the sphere's face, exactly like node
-        // labels - see the resolvedLabel branch.
-        const labelWidth = Math.max(0.78, size * 2.22)
-        const labelHeight = Math.max(0.39, size * 1.08)
-        label.position.set(0, 0, size * 1.12 + 0.02)
-        label.scale.set(labelWidth, labelHeight, 1)
-        label.userData = { role: 'resolvedLabel', createdAt: star.resolvedAt, baseWidth: labelWidth, baseHeight: labelHeight, starSize: size }
-        root.add(label)
-      }
       if (deploying) {
         const direction = targetPosition.clone().sub(startPosition).normalize()
         const trailGeometry = new THREE.BufferGeometry().setFromPoints([
@@ -5362,28 +5638,44 @@ export default function KnowledgeGraph3D({
         root.add(trail)
       }
       root.renderOrder = 20
-      root.traverse((child) => {
-        if (!(child instanceof THREE.Mesh || child instanceof THREE.Sprite || child instanceof THREE.Line)) return
-        child.renderOrder = child.userData.role === 'core'
-          ? 20
-          : child.userData.role === 'resolvedLabel'
-            ? 38
-            : child.userData.role === 'summonSelectedCorona'
-                ? 32
-                : child.userData.role === 'summonSelectedStarburst'
-                  ? 33
-                  : child.userData.role === 'summonSelectedDust'
-                    ? 34
-                    : child.userData.role === 'summonSelectionRipple'
-                      ? 35
-                      : 30
-      })
+      applySummonRenderOrder(root)
       group.add(root)
       summonEffectsRef.current.push(root)
-      if (inactive) resolvedSummonMeshesRef.current.set(star.id, core)
-      else summonMeshesRef.current.set(star.id, core)
+      summonMeshesRef.current.set(star.id, core)
+      summonStarRecordsRef.current.set(star.id, {
+        id: star.id,
+        root,
+        core,
+        dust: starDust,
+        dustColor: haloColor,
+        atmosphereMaterial,
+        aura,
+        auraMaterial,
+        motes,
+        palette,
+        paletteIndex,
+        phase,
+        size,
+        visualSeed,
+        stateKey: 'idle',
+      })
     })
-  }, [appMode, summonStage, summonStars, selectedSummonStarId, armedSummonStarId, holdingSummonStarId, softDiscTexture, selectedCoronaTexture, selectedStarburstTexture, starFlareTexture, summonCelestialTextures])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appMode, summonStage, summonStructureKey, softDiscTexture, selectedCoronaTexture, selectedStarburstTexture, starFlareTexture, summonCelestialTextures])
+
+  // State sync: runs after the structural build in the same commit and
+  // on every selection / arm / hold / status change. Mutates the
+  // existing star bodies only - no geometry is rebuilt here.
+  useEffect(() => {
+    if (!summonStarRecordsRef.current.size) return
+    const starById = new Map(summonStars.map((star) => [star.id, star]))
+    summonStarRecordsRef.current.forEach((record) => {
+      const star = starById.get(record.id)
+      if (star) applySummonStarState(record, star, selectedSummonStarId, armedSummonStarId, holdingSummonStarId)
+    })
+  }, [appMode, summonStage, summonStructureKey, summonStars, selectedSummonStarId, armedSummonStarId, holdingSummonStarId])
+
+
 
   useEffect(() => {
     if (appMode !== 'summon' || summonStage !== 'drawing' || !selectedSummonStarId) return
@@ -5512,11 +5804,34 @@ export default function KnowledgeGraph3D({
     }
   }
 
+  // Hover raycasts are coalesced to at most one per frame with a
+  // trailing call at the resting position, and skipped entirely
+  // outside the universe graph: in summon mode the raycast swept all
+  // 28 graph spheres on every pointermove even though summon picking
+  // uses its own hit tests - pure waste while aiming at a star.
+  const lastHoverRaycastRef = useRef(0)
+  const hoverTrailingRef = useRef<number | undefined>(undefined)
+  const requestHover = () => {
+    if (appModeRef.current !== 'universe') return
+    const now = performance.now()
+    const elapsed = now - lastHoverRaycastRef.current
+    if (elapsed >= 16) {
+      lastHoverRaycastRef.current = now
+      hoverAtPointer()
+    } else if (hoverTrailingRef.current === undefined) {
+      hoverTrailingRef.current = window.setTimeout(() => {
+        hoverTrailingRef.current = undefined
+        lastHoverRaycastRef.current = performance.now()
+        if (appModeRef.current === 'universe') hoverAtPointer()
+      }, 16 - elapsed)
+    }
+  }
+
   const getPointerHitNode = () => {
     const camera = cameraRef.current
     if (!camera) return undefined
     raycasterRef.current.setFromCamera(pointerRef.current, camera)
-    return raycasterRef.current.intersectObjects([...nodeMeshesRef.current.values()])[0]
+    return raycasterRef.current.intersectObjects(nodeMeshArrayRef.current)[0]
   }
 
   const getPointerHitSummonStar = () => {
@@ -5667,7 +5982,7 @@ export default function KnowledgeGraph3D({
     const camera = cameraRef.current
     if (!camera) return
     raycasterRef.current.setFromCamera(pointerRef.current, camera)
-    const hit = raycasterRef.current.intersectObjects([...nodeMeshesRef.current.values()])[0]
+    const hit = raycasterRef.current.intersectObjects(nodeMeshArrayRef.current)[0]
     onHover(hit ? (hit.object.userData.node as KnowledgeNode).id : undefined)
   }
 
@@ -5760,7 +6075,7 @@ export default function KnowledgeGraph3D({
               dragGroup.rotation.x = dragRef.current.rotX + dy * 0.004
             }
           }
-        } else hoverAtPointer()
+        } else requestHover()
       }}
       onPointerDown={(event) => {
         if (appModeRef.current === 'transition-to-summon' || appModeRef.current === 'transition-to-universe' || summonStageRef.current === 'deploying') return
