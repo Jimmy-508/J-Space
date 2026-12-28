@@ -2311,6 +2311,9 @@ export default function KnowledgeGraph3D({
     const tidalQuat = new THREE.Quaternion()
     const labelCameraDirection = new THREE.Vector3()
     const labelParentInverseQuaternion = new THREE.Quaternion()
+    const summonLabelWorld = new THREE.Vector3()
+    const summonLabelDirection = new THREE.Vector3()
+    const summonLabelParentInverseQuaternion = new THREE.Quaternion()
     let frame = 0
     let lastFrameMs = performance.now()
     const animate = () => {
@@ -3366,7 +3369,23 @@ export default function KnowledgeGraph3D({
             } else if (child.userData.role === 'resolvedLabel') {
               const age = child.userData.createdAt ? Math.max(0, (nowMs - child.userData.createdAt) / 1000) : 9
               const intro = THREE.MathUtils.clamp((age - 2.1) / 0.35, 0, 1)
-              child.scale.set(child.userData.baseWidth ?? 0.92, child.userData.baseHeight ?? 0.46, 1)
+              // Anchor exactly like the main-graph node labels: centred
+              // on the sphere's face toward the camera, one radius out
+              // from the centre, with the same distance easing - the
+              // number rides ON its star instead of floating off it at
+              // a fixed local offset. Only position/scale changed; the
+              // fade-in timing above is untouched.
+              const starSize = child.userData.starSize ?? 0.62
+              object.getWorldPosition(summonLabelWorld)
+              summonLabelDirection.copy(camera.position).sub(summonLabelWorld).normalize()
+              if (object.parent) {
+                object.parent.getWorldQuaternion(summonLabelParentInverseQuaternion).invert()
+                summonLabelDirection.applyQuaternion(summonLabelParentInverseQuaternion)
+              }
+              child.position.copy(summonLabelDirection).multiplyScalar(starSize + 0.035)
+              const labelDepth = THREE.MathUtils.clamp((camera.position.distanceTo(summonLabelWorld) - 10) / 54, 0, 1)
+              const labelDepthScale = THREE.MathUtils.lerp(1.04, 0.88, labelDepth)
+              child.scale.set((child.userData.baseWidth ?? 0.92) * labelDepthScale, (child.userData.baseHeight ?? 0.46) * labelDepthScale, 1)
               material.opacity = 0.76 * intro
             } else if (child.userData.role === 'holdingParticle') {
               child.position.multiplyScalar(0.985)
@@ -3791,18 +3810,18 @@ export default function KnowledgeGraph3D({
                   }
       const material = new THREE.MeshStandardMaterial({
         ...materialParams,
-        transparent: true,
+        transparent: false,
         opacity: 1,
-        blending: THREE.NormalBlending,
         depthTest: true,
-        depthWrite: false,
+        depthWrite: true,
       })
-      // Per-kind sheen + body solidity for the reflection patch below:
-      // legacy orbs stay ethereal (centre alpha 0.24), celestial bodies
-      // are solid worlds with a subtler glancing sheen.
+      // Per-kind sheen for the reflection patch below. The body itself is
+      // a fully opaque, depth-writing solid: a rear node's label must
+      // never bleed through a front body, so solidity comes from real
+      // occlusion (opaque pass + depth), not from a near-1 alpha. Only
+      // the light layers around the body (atmosphere, corona, halos)
+      // stay transparent.
       const reflectionStrength = isSummonNode ? 0.1 : celestialKind === 'star' ? 0.1 : celestialKind === 'ice' ? 0.3 : celestialKind ? 0.16 : 0.36
-      const centerAlpha = isSummonNode ? 0.94 : celestialKind === 'star' ? 0.94 : celestialKind ? 0.97 : 0.24
-      const edgeAlpha = celestialKind ? 1 : 0.9
       const nodeReflectionTime = { value: 0 }
       material.userData.nodeReflectionTime = nodeReflectionTime
       material.onBeforeCompile = (shader) => {
@@ -3829,13 +3848,10 @@ export default function KnowledgeGraph3D({
             vec3 nodeReflectionTint = vec3( 0.86, 0.94, 1.0 );
             outgoingLight += nodeReflectionTint * nodeGlassReflection * ${reflectionStrength.toFixed(3)};
 
-            float nodeFrontFacing = max( dot( nodeSurfaceNormal, nodeViewDirection ), 0.0 );
-            float nodeCenterMask = smoothstep( 0.45, 0.90, nodeFrontFacing );
-            diffuseColor.a = mix( ${edgeAlpha.toFixed(3)}, ${centerAlpha.toFixed(3)}, nodeCenterMask );
             #include <opaque_fragment>`,
         )
       }
-      material.customProgramCacheKey = () => `node-body-v3-${isSummonNode ? 'summon' : celestialKind ?? 'legacy'}`
+      material.customProgramCacheKey = () => `node-body-v4-${isSummonNode ? 'summon' : celestialKind ?? 'legacy'}`
       const mesh = new THREE.Mesh(geometry, material)
       mesh.position.copy(layout.get(node.id) ?? new THREE.Vector3())
       const spinSeed = seedFromString(`${node.id}:spin`)
@@ -3956,14 +3972,14 @@ export default function KnowledgeGraph3D({
           new THREE.MeshStandardMaterial({
             color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.6,
             emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.24,
-            roughness: 1, metalness: 0, transparent: true, opacity: 0.9,
+            roughness: 1, metalness: 0, transparent: false, opacity: 1,
           }),
         )
         companion.position.copy(mesh.position)
         companion.userData = {
           nodeId: node.id, markerKind: 'moon-companion',
           offsetX: nodeRadius * 2.05, offsetY: nodeRadius * 0.85,
-          baseOpacity: 0.9, opacityRange: 0, speed: 0.4,
+          baseOpacity: 1, opacityRange: 0, speed: 0.4,
         }
         coreEffectsRef.current.push(companion)
         group.add(companion)
@@ -4537,13 +4553,22 @@ export default function KnowledgeGraph3D({
           transparent: true,
           opacity: clearing ? 0.44 : resolvedAge < 1.45 ? 0 : 0.74,
           depthWrite: false,
-          depthTest: false,
+          // The drawn number sits just in front of its own (opaque) core,
+          // so it stays readable on its own star, but a star in front of
+          // it now occludes it like any other label - no more numbers
+          // shining through a nearer planet.
+          depthTest: true,
         }))
-        const labelWidth = Math.max(0.78, size * 1.56)
-        const labelHeight = Math.max(0.39, size * 0.78)
+        // Same proportions as the main-graph node labels (width 2.22R,
+        // height 1.08R): the number reads at the same scale as a node
+        // title instead of shrinking into a small tag. The animation
+        // loop anchors it on the sphere's face, exactly like node
+        // labels - see the resolvedLabel branch.
+        const labelWidth = Math.max(0.78, size * 2.22)
+        const labelHeight = Math.max(0.39, size * 1.08)
         label.position.set(0, 0, size + 0.04)
         label.scale.set(labelWidth, labelHeight, 1)
-        label.userData = { role: 'resolvedLabel', createdAt: star.resolvedAt, baseWidth: labelWidth, baseHeight: labelHeight }
+        label.userData = { role: 'resolvedLabel', createdAt: star.resolvedAt, baseWidth: labelWidth, baseHeight: labelHeight, starSize: size }
         root.add(label)
       }
       if (deploying) {
