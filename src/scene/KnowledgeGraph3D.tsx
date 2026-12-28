@@ -5,7 +5,7 @@ import type { TrackedHand } from '../gesture/gestureTypes'
 import { ImageContentViewer3D, type ImageViewerLoadState } from './ImageContentViewer'
 import { createBrightStarfield, createGalaxyBand, createStarfield } from './Starfield'
 import type { NebulaTheme } from './nebulaThemes'
-import { applyThemeToHex, getActiveCelestialTheme, shiftColorHue } from './celestialThemes'
+import { applyStardustToHex, applyThemeToEmissiveHex, applyThemeToPalette, getActiveCelestialTheme, shiftColorHue, stardustDustPool } from './celestialThemes'
 import { SUMMON_NODE_ID } from '../system/systemNodes'
 import { toVector3, type SummonStar } from '../summon/summonUtils'
 import {
@@ -1914,6 +1914,11 @@ const createSummonDustRingTexture = () => {
 // time has sustained headroom, and steps down the moment it degrades;
 // it adjusts ONLY this density - body brightness, colour and texture
 // quality are never traded for performance.
+//
+// Stardust theme (?theme=stardust): callers pass the J-Pet weighted
+// colour pool and the sprite becomes the angel-stardust mote - a
+// white-hot core fading through the body colour (.9 @ .22, .28 @ .55)
+// to transparent, exactly the gradient of J-Pet's stardustSprite.
 const DUST_TIER_DENSITY = [0.22, 0.55, 1]
 const createBodyDust = (
   radius: number,
@@ -1921,6 +1926,12 @@ const createBodyDust = (
   seedKey: string,
   registerMaterial: (material: THREE.ShaderMaterial) => void,
   registerGeometry: (geometry: THREE.BufferGeometry) => void,
+  // Stardust theme only: the J-Pet weighted colour pool. When given,
+  // each mote draws its colour from the pool instead of tinting the
+  // single base colour, and the sprite switches to the white-hot-core
+  // gradient (uStardust). Undefined for every other theme, whose mote
+  // colours and falloff stay exactly as shipped.
+  poolHexes?: number[],
 ) => {
   let state = (Math.floor(seedFromString(seedKey) * 1e9) ^ 0x27d4eb2f) >>> 0
   const rand = () => {
@@ -1956,7 +1967,12 @@ const createBodyDust = (
     positions[index * 3] = clump.x + gauss() * spread
     positions[index * 3 + 1] = clump.y + gauss() * spread * 0.82
     positions[index * 3 + 2] = clump.z + gauss() * spread
-    const tint = baseColor.clone().lerp(white, rand() * 0.35)
+    // Stardust pool path: colour comes from the weighted J-Pet pool
+    // (accent / light / white / warm gold), with only a whisper of
+    // per-mote white variation on top.
+    const tint = poolHexes
+      ? new THREE.Color(poolHexes[Math.floor(rand() * poolHexes.length)]).lerp(white, rand() * 0.12)
+      : baseColor.clone().lerp(white, rand() * 0.35)
     colors[index * 3] = tint.r
     colors[index * 3 + 1] = tint.g
     colors[index * 3 + 2] = tint.b
@@ -1985,6 +2001,7 @@ const createBodyDust = (
       uDensity: { value: DUST_TIER_DENSITY[1] },
       uOpacity: { value: 0.55 },
       uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
+      uStardust: { value: poolHexes ? 1 : 0 },
     },
     vertexShader: `
       attribute vec3 aColor;
@@ -2015,12 +2032,26 @@ const createBodyDust = (
     `,
     fragmentShader: `
       uniform float uOpacity;
+      uniform float uStardust;
       varying vec3 vColor;
       varying float vAlpha;
       void main() {
         float d = length(gl_PointCoord - 0.5) * 2.0;
-        float a = pow(smoothstep(1.0, 0.0, d), 1.8) * vAlpha * uOpacity;
-        gl_FragColor = vec4(vColor, a);
+        float a;
+        vec3 col = vColor;
+        if (uStardust > 0.5) {
+          // J-Pet stardustSprite stops, verbatim: white-hot core
+          // (white, alpha 1) -> body colour at alpha .9 by d=.22 ->
+          // .28 by d=.55 -> transparent at d=1. The dazzle is the
+          // white core plus the bright halo, not a saturated disc.
+          a = d < 0.22 ? mix(1.0, 0.9, d / 0.22)
+            : d < 0.55 ? mix(0.9, 0.28, (d - 0.22) / 0.33)
+            : mix(0.28, 0.0, clamp((d - 0.55) / 0.45, 0.0, 1.0));
+          col = mix(vec3(1.0), vColor, smoothstep(0.02, 0.24, d));
+        } else {
+          a = pow(smoothstep(1.0, 0.0, d), 1.8);
+        }
+        gl_FragColor = vec4(col, a * vAlpha * uOpacity);
       }
     `,
     transparent: true,
@@ -2485,9 +2516,18 @@ export default function KnowledgeGraph3D({
   const selectedCoronaTexture = useMemo(() => createSelectedCoronaTexture(), [])
   const selectedStarburstTexture = useMemo(() => createSelectedStarburstTexture(), [])
   const starFlareTexture = useMemo(() => createStarFlareTexture(), [])
-  const summonCelestialTextures = useMemo(
-    () => summonStarPalettes.map((palette, index) => createSummonCelestialTexture(palette, 0.137 + index * 0.149)),
+  // Theme presets retint the summon palettes as well (body layer):
+  // under the stardust recipe the six jewel palettes are rebuilt as
+  // luminous pastels BEFORE any texture or material derives from
+  // them, so surfaces, state colours, rim light and dust all follow
+  // the same single retint. Identity for the default preset.
+  const themedSummonPalettes = useMemo(
+    () => summonStarPalettes.map((palette) => applyThemeToPalette(palette, getActiveCelestialTheme())),
     [],
+  )
+  const summonCelestialTextures = useMemo(
+    () => themedSummonPalettes.map((palette, index) => createSummonCelestialTexture(palette, 0.137 + index * 0.149)),
+    [themedSummonPalettes],
   )
   const gasGiantRingTexture = useMemo(() => createGasGiantRingTexture(), [])
   const summonDustRingTexture = useMemo(() => createSummonDustRingTexture(), [])
@@ -2507,12 +2547,7 @@ export default function KnowledgeGraph3D({
     const rawPalette = kind === 'void'
       ? deriveVoidPalette(node)
       : jitterNodePalette(deriveNodeCelestialPalette(typeColors[node.type] ?? typeColors.topic, kind === 'moon' ? 0.78 : 0), node.id)
-    const palette: CelestialPalette = {
-      core: applyThemeToHex(rawPalette.core, theme),
-      glow: applyThemeToHex(rawPalette.glow, theme),
-      halo: applyThemeToHex(rawPalette.halo, theme),
-      particle: applyThemeToHex(rawPalette.particle, theme),
-    }
+    const palette: CelestialPalette = applyThemeToPalette(rawPalette, theme)
     const surface = createCelestialSurface(kind, palette, seedFromString(node.id), 512, 256, false, seedFromString(node.id))
     nodeSurfaceCacheRef.current.set(key, surface)
     return surface
@@ -4525,7 +4560,13 @@ export default function KnowledgeGraph3D({
       // dyed the whole body green through the emissive channel even
       // after the albedo was desaturated - the body must glow like
       // bright metal / ice crystal, with only a whisper of the hue.
-      const moonEmissiveColor = new THREE.Color(nodeColor).lerp(new THREE.Color(0xe9f2ef), 0.68).getHex()
+      const moonEmissiveColor = applyThemeToEmissiveHex(new THREE.Color(nodeColor).lerp(new THREE.Color(0xe9f2ef), 0.68).getHex(), getActiveCelestialTheme())
+      // Theme presets retint the BODY layer only: under the stardust
+      // recipe the emissive tint becomes the pastel / warm-gold glow
+      // version of the node colour. Identity colours (getNodeColor,
+      // sidebar, selection accents) never move - only the material
+      // tints derived from them here.
+      const bodyEmissiveColor = applyThemeToEmissiveHex(nodeColor, getActiveCelestialTheme())
       const geometry = new THREE.SphereGeometry(nodeRadius, isCluster || hasContent ? 48 : 36, isCluster || hasContent ? 32 : 24)
       // Celestial bodies: every non-summon node gets a seeded procedural
       // surface for its type (topic=star, project=planet, resource=moon,
@@ -4538,7 +4579,7 @@ export default function KnowledgeGraph3D({
         ? {
             color: 0xffffff, map: summonSurface?.map, bumpMap: summonSurface?.bumpMap, bumpScale: 0.45,
             roughnessMap: summonSurface?.roughnessMap,
-            emissive: summonNodeColors.core, emissiveMap: summonSurface?.map, emissiveIntensity: 1.05,
+            emissive: applyThemeToEmissiveHex(summonNodeColors.core, getActiveCelestialTheme()), emissiveMap: summonSurface?.map, emissiveIntensity: 1.05,
             roughness: 0.95, metalness: 0,
           }
         : celestialKind === 'void'
@@ -4550,21 +4591,21 @@ export default function KnowledgeGraph3D({
             // the vortex reads at gameplay distance.
             color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.55,
             roughnessMap: surface?.roughnessMap,
-            emissive: 0x5a4fd0, emissiveMap: surface?.map, emissiveIntensity: 0.62,
+            emissive: applyThemeToEmissiveHex(0x5a4fd0, getActiveCelestialTheme()), emissiveMap: surface?.map, emissiveIntensity: 0.62,
             roughness: 0.88, metalness: 0,
           }
         : celestialKind === 'star'
         ? {
             color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.45,
             roughnessMap: surface?.roughnessMap,
-            emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: isCluster ? 1.1 : 1.0,
+            emissive: bodyEmissiveColor, emissiveMap: surface?.map, emissiveIntensity: isCluster ? 1.1 : 1.0,
             roughness: 1, metalness: 0,
           }
         : celestialKind === 'planet'
           ? {
               color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.95,
               roughnessMap: surface?.roughnessMap,
-              emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.55, roughness: 0.95, metalness: 0,
+              emissive: bodyEmissiveColor, emissiveMap: surface?.map, emissiveIntensity: 0.55, roughness: 0.95, metalness: 0,
             }
           : celestialKind === 'moon'
             ? {
@@ -4582,16 +4623,16 @@ export default function KnowledgeGraph3D({
               ? {
                   color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.5,
                   roughnessMap: surface?.roughnessMap,
-                  emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.58, roughness: 0.85, metalness: 0,
+                  emissive: bodyEmissiveColor, emissiveMap: surface?.map, emissiveIntensity: 0.58, roughness: 0.85, metalness: 0,
                 }
               : celestialKind === 'ice'
                 ? {
                     color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.65,
                     roughnessMap: surface?.roughnessMap,
-                    emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.5, roughness: 0.55, metalness: 0,
+                    emissive: bodyEmissiveColor, emissiveMap: surface?.map, emissiveIntensity: 0.5, roughness: 0.55, metalness: 0,
                   }
                 : {
-                    color: nodeColor, emissive: nodeColor,
+                    color: bodyEmissiveColor, emissive: bodyEmissiveColor,
                     emissiveIntensity: isCluster ? 0.85 : hasContent ? 0.6 : 0.48,
                     roughness: hasContent ? 0.38 : 0.5,
                   }
@@ -4671,15 +4712,25 @@ export default function KnowledgeGraph3D({
       nodeMeshesRef.current.set(node.id, mesh)
       // Stardust halo: a clumped cloud of soft motes in the node's own
       // colour rides along with the body (position follows via the
-      // core-effects loop; all mote motion is shader-side).
+      // core-effects loop; all mote motion is shader-side). Under the
+      // stardust theme the motes switch to the J-Pet recipe: colours
+      // drawn from the weighted pool (accent / light / white / warm
+      // gold) and the white-hot-core sprite gradient.
+      const activeTheme = getActiveCelestialTheme()
       const bodyDust = createBodyDust(
         nodeRadius,
         // Theme presets may warm/cool the dust hue (body-layer
-        // retint); identity for the default preset.
-        shiftColorHue(new THREE.Color(nodeColor), getActiveCelestialTheme().dustHueShift).getHex(),
+        // retint); identity for the default preset. Under stardust
+        // the base tint is the node's pastel particle colour.
+        activeTheme.stardust
+          ? applyStardustToHex(nodeColor, 'particle')
+          : shiftColorHue(new THREE.Color(nodeColor), activeTheme.dustHueShift).getHex(),
         `${node.id}:dust`,
         (material) => graphDustMaterialsRef.current.push(material),
         (geometry) => graphDustGeometriesRef.current.push(geometry),
+        activeTheme.stardust
+          ? stardustDustPool(applyStardustToHex(nodeColor, 'core'), applyStardustToHex(nodeColor, 'particle'))
+          : undefined,
       )
       bodyDust.position.copy(mesh.position)
       bodyDust.userData = { nodeId: node.id, markerKind: 'body-dust' }
@@ -4804,7 +4855,7 @@ export default function KnowledgeGraph3D({
           new THREE.MeshStandardMaterial({
             color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.75,
             roughnessMap: surface?.roughnessMap,
-            emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.42,
+            emissive: bodyEmissiveColor, emissiveMap: surface?.map, emissiveIntensity: 0.42,
             roughness: 1, metalness: 0, transparent: false, opacity: 1, fog: false,
           }),
         )
@@ -4822,7 +4873,7 @@ export default function KnowledgeGraph3D({
         // the summon planets (type color as the atmosphere color).
         const atmosphere = new THREE.Mesh(
           new THREE.SphereGeometry(nodeRadius * 1.04, 32, 20),
-          createSummonAtmosphereMaterial(new THREE.Color(nodeColor), 0.28),
+          createSummonAtmosphereMaterial(new THREE.Color(getActiveCelestialTheme().stardust ? applyStardustToHex(nodeColor, 'halo') : nodeColor), 0.28),
         )
         atmosphere.position.copy(mesh.position)
         atmosphere.userData = { nodeId: node.id, markerKind: 'node-atmosphere', baseOpacity: 0, opacityRange: 0, followNodeScale: true }
@@ -5495,6 +5546,7 @@ export default function KnowledgeGraph3D({
           `${record.id}:dust`,
           (material) => summonDustMaterialsRef.current.push(material),
           (geometry) => summonDustGeometriesRef.current.push(geometry),
+          getActiveCelestialTheme().stardust ? stardustDustPool(palette.core, haloColor) : undefined,
         )
         const dustParent = oldDust.parent
         if (dustParent) {
@@ -5653,7 +5705,7 @@ export default function KnowledgeGraph3D({
       root.position.copy(deploying ? startPosition : targetPosition)
       const visualSeed = star.visualSeed ?? 0.5
       const paletteIndex = Math.floor(visualSeed * summonStarPalettes.length) % summonStarPalettes.length
-      const palette = summonStarPalettes[paletteIndex]
+      const palette = themedSummonPalettes[paletteIndex]
       const phase = visualSeed * Math.PI * 12.8
       const sizeTier = Math.floor(visualSeed * 17) % 3
       const size = [0.44, 0.62, 0.82][sizeTier] + (visualSeed - 0.5) * 0.05
@@ -5671,13 +5723,15 @@ export default function KnowledgeGraph3D({
       core.rotation.set(phase * 0.11, phase * 0.17, phase * 0.06)
       root.add(core)
       // Stardust halo in the star's halo colour, child of the root so
-      // it follows deployment / drift for free.
+      // it follows deployment / drift for free. Under the stardust
+      // theme the motes use the J-Pet pool + white-core sprite.
       const starDust = createBodyDust(
         size,
         haloColor,
         `${star.id}:dust`,
         (material) => summonDustMaterialsRef.current.push(material),
         (geometry) => summonDustGeometriesRef.current.push(geometry),
+        getActiveCelestialTheme().stardust ? stardustDustPool(palette.core, palette.particle) : undefined,
       )
       root.add(starDust)
       const atmosphereMaterial = createSummonAtmosphereMaterial(

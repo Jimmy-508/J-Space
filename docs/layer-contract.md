@@ -47,6 +47,14 @@ halo 球殼**——固定半徑 0.56 世界單位的透明球，對半徑 0.34 �
 - 範例：`newyear`（跨年：整體往金紅暖移、星塵跟暖）。驗證方式：
   `qa-harness.html?...&theme=newyear` 截圖對照——版面、標籤、光層
   行為必須與 default 完全同構，只有顏色變。
+- `stardust`（星塵）：第二種換色引擎——不是 HSL 偏移，而是照
+  J-Pet 天使星塵配方（`themeStardustColors`／`stardustSprite`）依
+  色盤角色（core／glow／halo／particle）重建：明度壓進粉亮帶、
+  高光混白與暖金 `#ffe9a8`、星塵粒子改白熱核心 sprite＋加權色池
+  （白×2＋暖金＋淺色）。本體 emissive 與召喚場六色同步適用；
+  深色本體（未知新星，HSL 明度 < 0.30）保留深色發光區間，
+  不被粉彩化。實作在 `celestialThemes.ts` 的 `applyStardustToHex`
+  ／`applyThemeToPalette`／`stardustDustPool`，QA 在 `qa-stardust/`。
 - 新增節慶預設 = 在 `CELESTIAL_THEMES` 加一筆，不准為了節慶去改
   材質、開新透明層、或動標籤。
 
