@@ -3054,21 +3054,21 @@ export default function KnowledgeGraph3D({
     // the user controls the STAR (select -> charge -> release), and
     // the hole answers at a random direction / controlled distance
     // around it, grows with the charge exactly like fist grip grows
-    // the gesture hole, then swallows the star on release, flickers
-    // shut, and the star returns home for the result label.
-    const TOUCH_ABSORB_TRAVEL_SECONDS = 0.5
+    // the gesture hole, then DRAINS the star in place on release -
+    // the same tidal pull the fist path applies while holding, so
+    // the star never leaves home - flickers shut, and the result
+    // numeral bursts from the hole's mouth.
+    const TOUCH_ABSORB_DRAIN_SECONDS = 0.5
     const TOUCH_ABSORB_COLLAPSE_SECONDS = 0.6
-    const TOUCH_ABSORB_RETURN_SECONDS = 0.45
     const TOUCH_HOLE_END_GRACE_SECONDS = 0.3
     type TouchBlackHole = {
       summonId: string
       point: { x: number; y: number }
       scale: number
-      phase: 'charging' | 'absorbing' | 'collapsing' | 'returning'
+      phase: 'charging' | 'absorbing' | 'collapsing'
       phaseStartedAt: number
       endedAt?: number
       grip: number
-      homePosition?: THREE.Vector3
     }
     let touchBlackHole: TouchBlackHole | undefined
     const pickTouchBlackHoleSpot = (starId: string) => {
@@ -3115,8 +3115,7 @@ export default function KnowledgeGraph3D({
     const isSummonStarResolved = (id: string) =>
       summonEffectsRef.current.some((object) => object.userData.id === id && object.userData.resolved === true)
     // Advances the touch hole and returns this frame's occlusion for
-    // it (undefined while the star is travelling back home - the hole
-    // itself is already gone by then).
+    // it (undefined once the hole has fully collapsed shut).
     const updateTouchBlackHole = (time: number) => {
       const pointerHold = pointerSummonHoldRef.current
       const gestureBusy = summonBlackHoleOcclusionsRef.current.length > 0 || !!summonArmLockRef.current.holdingId
@@ -3157,27 +3156,22 @@ export default function KnowledgeGraph3D({
         }
       }
       if (hole.phase === 'absorbing') {
-        const travel = THREE.MathUtils.clamp((time - hole.phaseStartedAt) / TOUCH_ABSORB_TRAVEL_SECONDS, 0, 1)
-        if (travel >= 1) {
+        const drain = THREE.MathUtils.clamp((time - hole.phaseStartedAt) / TOUCH_ABSORB_DRAIN_SECONDS, 0, 1)
+        if (drain >= 1) {
           hole.phase = 'collapsing'
           hole.phaseStartedAt = time
         } else {
-          return { point: hole.point, scale: hole.scale * (1 + travel * 0.12), grip: hole.grip }
+          return { point: hole.point, scale: hole.scale * (1 + drain * 0.12), grip: hole.grip }
         }
       }
       if (hole.phase === 'collapsing') {
         const collapse = THREE.MathUtils.clamp((time - hole.phaseStartedAt) / TOUCH_ABSORB_COLLAPSE_SECONDS, 0, 1)
         if (collapse >= 1) {
-          hole.phase = 'returning'
-          hole.phaseStartedAt = time
+          touchBlackHole = undefined
           return undefined
         }
         const flicker = 0.8 + 0.3 * Math.sin(time * 43.0) * Math.sin(time * 29.0 + 1.3)
         return { point: hole.point, scale: hole.scale * 1.12 * (1 - collapse * 0.85), grip: Math.max(0.04, hole.grip * (1 - collapse) * flicker) }
-      }
-      if (hole.phase === 'returning') {
-        if (time - hole.phaseStartedAt >= TOUCH_ABSORB_RETURN_SECONDS) touchBlackHole = undefined
-        return undefined
       }
       return { point: hole.point, scale: hole.scale, grip: hole.grip }
     }
@@ -4339,35 +4333,21 @@ export default function KnowledgeGraph3D({
         const gestureHoldStartedAt = summonArmLockRef.current.holdingId === objectId ? summonArmLockRef.current.holdStartedAt : 0
         const holdStartedAt = pointerHoldStartedAt || gestureHoldStartedAt
         const holdProgress = holding && holdStartedAt ? THREE.MathUtils.clamp((time - holdStartedAt) / (SUMMON_CHARGE_VISUAL_MS / 1000), 0, 1) : 0
-        // Touch-hole absorb: after a pointer draw resolves, this star
-        // rides the pull all the way into the hole (travel), waits
-        // inside while the hole collapses, then travels back home for
-        // the result label. The hole's anchor is recomputed per frame
-        // from its stored screen point with the same placement math
-        // the part placer uses (distance 24 along the view ray).
+        // Touch-hole drain: after a pointer draw resolves, the hole
+        // drains this star IN PLACE - the star itself never travels
+        // (a swallowed star popping back out for the result reads
+        // wrong). The drain replays the gesture hold's tidal pull:
+        // it ramps up over the absorbing beat, then releases as the
+        // hole collapses shut.
         const absorbHole = touchBlackHole && objectId === touchBlackHole.summonId && touchBlackHole.phase !== 'charging'
           ? touchBlackHole
           : undefined
-        let absorbHoleLocal: THREE.Vector3 | undefined
-        let absorbTravel = 0
-        if (absorbHole) {
-          if (!absorbHole.homePosition) absorbHole.homePosition = object.position.clone()
-          const clientWidth = Math.max(1, renderer.domElement.clientWidth)
-          const clientHeight = Math.max(1, renderer.domElement.clientHeight)
-          const ndc = new THREE.Vector3(
-            (absorbHole.point.x / clientWidth) * 2 - 1,
-            -(absorbHole.point.y / clientHeight) * 2 + 1,
-            0.1,
-          )
-          ndc.unproject(camera)
-          const direction = ndc.sub(camera.position).normalize()
-          absorbHoleLocal = camera.position.clone().addScaledVector(direction, 24)
-          if (object.parent) object.parent.worldToLocal(absorbHoleLocal)
-          if (absorbHole.phase === 'absorbing') {
-            absorbTravel = THREE.MathUtils.clamp((time - absorbHole.phaseStartedAt) / TOUCH_ABSORB_TRAVEL_SECONDS, 0, 1)
-          }
+        let absorbDrain = 0
+        if (absorbHole?.phase === 'absorbing') {
+          absorbDrain = THREE.MathUtils.clamp((time - absorbHole.phaseStartedAt) / TOUCH_ABSORB_DRAIN_SECONDS, 0, 1)
+        } else if (absorbHole?.phase === 'collapsing') {
+          absorbDrain = 1 - THREE.MathUtils.clamp((time - absorbHole.phaseStartedAt) / TOUCH_ABSORB_COLLAPSE_SECONDS, 0, 1)
         }
-        const absorbStretch = absorbHole?.phase === 'absorbing' ? absorbTravel * absorbTravel : 0
         // Tidal stretch: while the fist black hole drains this star, the
         // body elongates toward the hole (spaghettification) instead of
         // just shrinking in place. Direction is computed in screen space;
@@ -4377,30 +4357,27 @@ export default function KnowledgeGraph3D({
         let tidalAcross = 1
         let tidalDriftX = 0
         let tidalDriftY = 0
-        if ((holding && holdProgress > 0) || absorbStretch > 0) {
+        if ((holding && holdProgress > 0) || absorbDrain > 0) {
           const occlusion = activeBlackHoleOcclusionsRef.current[0]
           if (occlusion) {
             const projected = object.getWorldPosition(tidalScratch).project(camera)
             const sx = (projected.x * 0.5 + 0.5) * renderer.domElement.clientWidth
             const sy = (-projected.y * 0.5 + 0.5) * renderer.domElement.clientHeight
             tidalAngle = Math.atan2(-(occlusion.point.y - sy), occlusion.point.x - sx)
-            if (absorbStretch > 0) {
-              // Full swallow: far stronger stretch, and no local drift
-              // - the root itself is travelling to the hole below.
-              tidalAlong = 1 + absorbStretch * 1.25
-              tidalAcross = 1 - absorbStretch * 0.55
-            } else {
-              tidalAlong = (1 - holdProgress * 0.08) * (1 + holdProgress * 0.62)
-              tidalAcross = (1 - holdProgress * 0.08) * (1 - holdProgress * 0.2)
-              // Drift toward the hole: screen direction -> camera space ->
-              // world -> star-group local (core/shell positions live there).
-              tidalLocal.set(Math.cos(tidalAngle), Math.sin(tidalAngle), 0).applyQuaternion(camera.quaternion)
-              const parent = object.parent
-              if (parent) tidalLocal.applyQuaternion(parent.getWorldQuaternion(tidalQuat).invert())
-              const drift = holdProgress * 0.35
-              tidalDriftX = tidalLocal.x * drift
-              tidalDriftY = tidalLocal.y * drift
-            }
+            // One pull for both input paths: a live hold drives it
+            // with its own progress; the touch drain replays the same
+            // stretch + drift with the drain progress.
+            const pullProgress = absorbDrain > 0 ? absorbDrain : holdProgress
+            tidalAlong = (1 - pullProgress * 0.08) * (1 + pullProgress * 0.62)
+            tidalAcross = (1 - pullProgress * 0.08) * (1 - pullProgress * 0.2)
+            // Drift toward the hole: screen direction -> camera space ->
+            // world -> star-group local (core/shell positions live there).
+            tidalLocal.set(Math.cos(tidalAngle), Math.sin(tidalAngle), 0).applyQuaternion(camera.quaternion)
+            const parent = object.parent
+            if (parent) tidalLocal.applyQuaternion(parent.getWorldQuaternion(tidalQuat).invert())
+            const drift = pullProgress * 0.35
+            tidalDriftX = tidalLocal.x * drift
+            tidalDriftY = tidalLocal.y * drift
           }
         }
         if (object.userData.deploying) {
@@ -4416,21 +4393,6 @@ export default function KnowledgeGraph3D({
           object.scale.setScalar(0.94 + Math.sin(time * 0.9 + phase) * 0.012)
         } else if (clearing) {
           object.scale.setScalar(1 + Math.sin(clearingProgress * Math.PI) * 0.18 - clearingProgress * 0.62)
-        }
-        if (absorbHole && absorbHoleLocal && absorbHole.homePosition) {
-          if (absorbHole.phase === 'absorbing') {
-            const eased = absorbTravel * absorbTravel
-            object.position.lerpVectors(absorbHole.homePosition, absorbHoleLocal, eased)
-            object.scale.multiplyScalar(1 - eased * 0.94)
-          } else if (absorbHole.phase === 'collapsing') {
-            object.position.copy(absorbHoleLocal)
-            object.scale.multiplyScalar(0.03)
-          } else if (absorbHole.phase === 'returning') {
-            const progress = THREE.MathUtils.clamp((time - absorbHole.phaseStartedAt) / TOUCH_ABSORB_RETURN_SECONDS, 0, 1)
-            const eased = 1 - (1 - progress) ** 3
-            object.position.lerpVectors(absorbHoleLocal, absorbHole.homePosition, eased)
-            object.scale.multiplyScalar(0.03 + 0.97 * eased)
-          }
         }
         object.children.forEach((child) => {
           if (child instanceof THREE.Mesh) {
@@ -4451,7 +4413,7 @@ export default function KnowledgeGraph3D({
               if ('emissiveIntensity' in material && holding) {
                 material.emissiveIntensity = 2.2 + holdProgress * 2.2 + Math.sin(time * 18 + phase) * 0.35
               }
-              if ((holding && holdProgress > 0) || absorbStretch > 0) {
+              if ((holding && holdProgress > 0) || absorbDrain > 0) {
                 child.rotateZ(tidalAngle)
                 child.scale.set(tidalAlong, tidalAcross, 1)
                 child.position.x = tidalDriftX
@@ -4463,7 +4425,7 @@ export default function KnowledgeGraph3D({
               }
             }
             if (child.userData.role === 'atmosphereShell') {
-              if ((holding && holdProgress > 0) || absorbStretch > 0) {
+              if ((holding && holdProgress > 0) || absorbDrain > 0) {
                 child.rotateZ(tidalAngle)
                 child.scale.set(tidalAlong, tidalAcross, 1)
                 child.position.x = tidalDriftX
