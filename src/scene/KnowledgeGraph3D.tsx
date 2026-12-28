@@ -2275,7 +2275,7 @@ export default function KnowledgeGraph3D({
     if (cached) return cached
     const palette = kind === 'void'
       ? deriveVoidPalette(node)
-      : jitterNodePalette(deriveNodeCelestialPalette(typeColors[node.type] ?? typeColors.topic, kind === 'moon' ? 0.38 : 0), node.id)
+      : jitterNodePalette(deriveNodeCelestialPalette(typeColors[node.type] ?? typeColors.topic, kind === 'moon' ? 0.78 : 0), node.id)
     const surface = createCelestialSurface(kind, palette, seedFromString(node.id), 512, 256, false, seedFromString(node.id))
     nodeSurfaceCacheRef.current.set(key, surface)
     return surface
@@ -4235,6 +4235,11 @@ export default function KnowledgeGraph3D({
       const hasContent = isContentNode(node)
       const nodeRadius = getKnowledgeNodeRadius(node)
       const nodeColor = isSummonNode ? summonNodeColors.core : typeColors[node.type]
+      // Moon emissive in silver-ice: the full-strength mint type colour
+      // dyed the whole body green through the emissive channel even
+      // after the albedo was desaturated - the body must glow like
+      // bright metal / ice crystal, with only a whisper of the hue.
+      const moonEmissiveColor = new THREE.Color(nodeColor).lerp(new THREE.Color(0xe9f2ef), 0.68).getHex()
       const geometry = new THREE.SphereGeometry(nodeRadius, isCluster || hasContent ? 48 : 36, isCluster || hasContent ? 32 : 24)
       // Celestial bodies: every non-summon node gets a seeded procedural
       // surface for its type (topic=star, project=planet, resource=moon,
@@ -4278,13 +4283,14 @@ export default function KnowledgeGraph3D({
           : celestialKind === 'moon'
             ? {
                 // Moons read as dead grey at full roughness: the palette
-                // now desaturates further toward luminous silver (0.38)
-                // and the material drops to 0.45 roughness so the key
-                // light throws a crystalline / metallic sheen across
-                // the lit face instead of a matte chalk finish.
+                // now desaturates most of the way to luminous silver (0.78),
+                // the emissive runs in silver-ice, and the material
+                // drops to 0.45 roughness so the key light throws a
+                // crystalline / metallic sheen across the lit face
+                // instead of a matte chalk finish.
                 color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 1.1,
                 roughnessMap: surface?.roughnessMap,
-                emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.68, roughness: 0.45, metalness: 0,
+                emissive: moonEmissiveColor, emissiveMap: surface?.map, emissiveIntensity: 0.68, roughness: 0.45, metalness: 0,
               }
             : celestialKind === 'gas'
               ? {
