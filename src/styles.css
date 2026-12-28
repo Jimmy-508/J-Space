@@ -935,7 +935,8 @@ button:disabled {
   }
 }
 
-.hand-energy-layer {
+.hand-energy-layer,
+.touch-drain-layer {
   position: fixed;
   left: 0;
   top: 0;

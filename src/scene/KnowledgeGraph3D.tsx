@@ -18,6 +18,16 @@ import {
 
 type SelectionSource = 'touch' | 'mouse' | 'pointerGesture' | 'search'
 
+// Live state of the pointer-summoned black hole's absorbing beat,
+// written by the scene into a shared ref every frame so App can draw
+// the star -> hole energy flow (the gesture path's plasma stream) over
+// the canvas while the hole drains the star in place.
+export type SummonTouchDrain = {
+  starPoint: { x: number; y: number }
+  holePoint: { x: number; y: number }
+  drain: number
+}
+
 type Props = {
   data: KnowledgeData
   selectedId?: string
@@ -61,6 +71,11 @@ type Props = {
   // when a pointer charge summons one, so App can burst the result
   // numeral out of the hole. Gesture (fist) holes never report here.
   onSummonBlackHoleOriginChange?: (point?: { x: number; y: number }) => void
+  // Touch/mouse drain flow: while the pointer-summoned hole absorbs,
+  // the scene writes the live drain state into this shared ref every
+  // frame (star screen point, hole point, drain progress). Gesture
+  // (fist) holes never write here - their flow is the hand overlay's.
+  summonTouchDrainRef?: { current: SummonTouchDrain | undefined }
   onSelectionJourney?: (info: { nodeId: string; color: string; point: { x: number; y: number } }) => void
 }
 
@@ -2375,6 +2390,7 @@ export default function KnowledgeGraph3D({
   onSummonStarTrigger,
   onSummonResultTargetChange,
   onSummonBlackHoleOriginChange,
+  summonTouchDrainRef,
   onSelectionJourney,
 }: Props) {
   const mountRef = useRef<HTMLDivElement>(null)
@@ -2517,6 +2533,7 @@ export default function KnowledgeGraph3D({
   const resultReturnStarIdRef = useRef<string | undefined>(resultReturnStarId)
   const handsRef = useRef<TrackedHand[]>(hands)
   const summonCallbacksRef = useRef({ onSummonStarSelect, onSummonStarClearSelection, onSummonStarArm, onSummonStarHoldChange, onSummonStarTrigger, onSummonResultTargetChange, onSummonBlackHoleOriginChange })
+  const summonTouchDrainSinkRef = useRef<{ current: SummonTouchDrain | undefined } | undefined>(undefined)
   const summonArmLockRef = useRef({ armedAt: 0, triggeredAt: 0, holdStartedAt: 0, holdingId: undefined as string | undefined })
   const nebulaThemeRef = useRef(nebulaTheme)
   const cometsRef = useRef<THREE.Object3D[]>([])
@@ -2756,7 +2773,8 @@ export default function KnowledgeGraph3D({
     resultReturnStarIdRef.current = resultReturnStarId
     handsRef.current = hands
     summonCallbacksRef.current = { onSummonStarSelect, onSummonStarClearSelection, onSummonStarArm, onSummonStarHoldChange, onSummonStarTrigger, onSummonResultTargetChange, onSummonBlackHoleOriginChange }
-  }, [appMode, summonStage, selectedSummonStarId, armedSummonStarId, holdingSummonStarId, summonBlackHoleOcclusions, resultReturnStarId, hands, onSummonStarSelect, onSummonStarClearSelection, onSummonStarArm, onSummonStarHoldChange, onSummonStarTrigger, onSummonResultTargetChange, onSummonBlackHoleOriginChange])
+    summonTouchDrainSinkRef.current = summonTouchDrainRef
+  }, [appMode, summonStage, selectedSummonStarId, armedSummonStarId, holdingSummonStarId, summonBlackHoleOcclusions, resultReturnStarId, hands, onSummonStarSelect, onSummonStarClearSelection, onSummonStarArm, onSummonStarHoldChange, onSummonStarTrigger, onSummonResultTargetChange, onSummonBlackHoleOriginChange, summonTouchDrainRef])
 
   useEffect(() => {
     dragRef.current.active = false
@@ -3041,6 +3059,7 @@ export default function KnowledgeGraph3D({
     const labelRay = new THREE.Vector3()
     const labelWorldScale = new THREE.Vector3()
     const tidalScratch = new THREE.Vector3()
+    const touchDrainScratch = new THREE.Vector3()
     const tidalLocal = new THREE.Vector3()
     const tidalQuat = new THREE.Quaternion()
     const labelCameraDirection = new THREE.Vector3()
@@ -3133,7 +3152,11 @@ export default function KnowledgeGraph3D({
         summonCallbacksRef.current.onSummonBlackHoleOriginChange?.({ ...picked.point })
       }
       const hole = touchBlackHole
-      if (!hole) return undefined
+      if (!hole) {
+        const sink = summonTouchDrainSinkRef.current
+        if (sink && sink.current) sink.current = undefined
+        return undefined
+      }
       if (hole.phase === 'charging') {
         const stillHolding = pointerHold.active && pointerHold.summonId === hole.summonId
         if (stillHolding) {
@@ -3158,9 +3181,35 @@ export default function KnowledgeGraph3D({
       if (hole.phase === 'absorbing') {
         const drain = THREE.MathUtils.clamp((time - hole.phaseStartedAt) / TOUCH_ABSORB_DRAIN_SECONDS, 0, 1)
         if (drain >= 1) {
+          const sink = summonTouchDrainSinkRef.current
+          if (sink) sink.current = undefined
           hole.phase = 'collapsing'
           hole.phaseStartedAt = time
         } else {
+          // Publish the live drain so App can draw the star -> hole
+          // energy flow for this beat: the gesture path's plasma
+          // stream, sourced at the star's surface and funnelled into
+          // the hole, with the drain progress as its power. Without
+          // this the star only stretches (tidal pull) while the hole's
+          // own ambient inflow spins - nothing reads as the STAR's
+          // energy leaving it.
+          const sink = summonTouchDrainSinkRef.current
+          if (sink) {
+            // The star resolved on release, which moves its mesh to
+            // the resolved map - same fallback the return-flight uses.
+            const mesh = resolvedSummonMeshesRef.current.get(hole.summonId) ?? summonMeshesRef.current.get(hole.summonId)
+            if (mesh) {
+              const projected = mesh.getWorldPosition(touchDrainScratch).project(camera)
+              sink.current = {
+                starPoint: {
+                  x: (projected.x * 0.5 + 0.5) * renderer.domElement.clientWidth,
+                  y: (-projected.y * 0.5 + 0.5) * renderer.domElement.clientHeight,
+                },
+                holePoint: hole.point,
+                drain,
+              }
+            }
+          }
           return { point: hole.point, scale: hole.scale * (1 + drain * 0.12), grip: hole.grip }
         }
       }
