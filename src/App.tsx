@@ -187,6 +187,14 @@ const getFirebaseErrorText = (error: unknown, fallback: string) => {
   return fallback
 }
 
+// Deterministic per-particle randoms for the absorption plasma field:
+// stable across frames (seeded by particle index), so each mote keeps
+// its own size / speed / lane / turbulence phase instead of flickering.
+const plasmaRand = (index: number, salt: number) => {
+  const value = Math.sin(index * 127.1 + salt * 311.7) * 43758.5453
+  return value - Math.floor(value)
+}
+
 function HandEnergyOverlay({
   hands,
   status,
@@ -362,24 +370,27 @@ function HandEnergyOverlay({
           const center = bandPoint(t)
           return { x: center.x + (point.x - center.x) * keep, y: center.y + (point.y - center.y) * keep }
         }
-        const buildBandPath = (widthScale: number) => {
-          const steps = 26
-          const left: string[] = []
-          const right: string[] = []
-          for (let i = 0; i <= steps; i += 1) {
-            const t = i / steps
-            const p = bandPoint(t)
-            const q = bandPoint(Math.min(1, t + 0.01))
-            let vx = q.x - p.x
-            let vy = q.y - p.y
-            const vl = Math.hypot(vx, vy) || 1
-            vx /= vl
-            vy /= vl
-            const half = (bandWidth(t) * widthScale) / 2
-            left.push(`${(p.x - vy * half).toFixed(1)},${(p.y + vx * half).toFixed(1)}`)
-            right.push(`${(p.x + vy * half).toFixed(1)},${(p.y - vx * half).toFixed(1)}`)
-          }
-          return `M ${left.join(' L ')} L ${right.reverse().join(' L ')} Z`
+        // Particle scatter around the flow centreline: a seeded lateral
+        // lane plus two-frequency turbulence whose envelope bulges
+        // mid-stream and dies at both ends, while the lane itself
+        // converges toward the horizon - torn stellar matter being
+        // funnelled in, not a ribbon sliding along a track.
+        const flowScatter = (t: number, seedLane: number, seedPhase: number, widthScale: number) => {
+          const center = bandPoint(t)
+          const ahead = bandPoint(Math.min(1, t + 0.012))
+          let tx = ahead.x - center.x
+          let ty = ahead.y - center.y
+          const tl = Math.hypot(tx, ty) || 1
+          tx /= tl
+          ty /= tl
+          const halfWidth = bandWidth(t) * widthScale
+          const turbEnvelope = Math.pow(Math.sin(Math.PI * Math.min(1, t * 1.12)), 0.8)
+          const turb = (
+            Math.sin(t * 26 + seedPhase * 12.56 + summonFlowTime * (2.2 + seedLane * 2.6))
+            + Math.sin(t * 49 + seedLane * 21 + summonFlowTime * 4.3) * 0.38
+          ) * halfWidth * 0.5 * turbEnvelope
+          const lateral = (seedLane * 2 - 1) * halfWidth * (1 - t * 0.38) + turb * (1 - t * 0.5)
+          return { x: center.x - ty * lateral, y: center.y + tx * lateral }
         }
         // Temperature ramp along the flow: star gold -> amber -> white-hot.
         const flowColor = (t: number) => `rgb(255, ${Math.round(196 + 52 * t)}, ${Math.round(84 + 140 * t * t)})`
@@ -387,21 +398,93 @@ function HandEnergyOverlay({
         return (
           <g key={`summon-absorption-${hand.id}`} className="summon-absorption">
             <defs>
-              <linearGradient id={bandGradientId} gradientUnits="userSpaceOnUse" x1={target.x} y1={target.y} x2={hand.point.x} y2={hand.point.y}>
-                <stop offset="0%" stopColor="#ffc95e" />
-                <stop offset="45%" stopColor="#ffb03f" />
-                <stop offset="78%" stopColor="#ffe29e" />
-                <stop offset="100%" stopColor="#fffaf0" />
-              </linearGradient>
+              {Array.from({ length: 6 }).map((_, bucket) => {
+                const bucketColor = flowColor(bucket / 5)
+                return (
+                  <radialGradient key={bucket} id={`${bandGradientId}-dot-${bucket}`}>
+                    <stop offset="0%" stopColor={bucket >= 4 ? '#fffdf4' : '#fff3d0'} />
+                    <stop offset="26%" stopColor={bucketColor} stopOpacity="0.9" />
+                    <stop offset="58%" stopColor={bucketColor} stopOpacity="0.32" />
+                    <stop offset="100%" stopColor={bucketColor} stopOpacity="0" />
+                  </radialGradient>
+                )
+              })}
               <radialGradient id={`${bandGradientId}-sink`}>
                 <stop offset="0%" stopColor="#fffdf6" />
                 <stop offset="35%" stopColor="#ffe9b0" />
                 <stop offset="100%" stopColor="rgba(255, 214, 120, 0)" />
               </radialGradient>
             </defs>
-            <path className="summon-plasma-under" d={buildBandPath(2.3)} fill={`url(#${bandGradientId})`} opacity={0.16 + power * 0.2} />
-            <path className="summon-plasma-band" d={buildBandPath(1)} fill={`url(#${bandGradientId})`} opacity={0.38 + power * 0.5} />
-            <path className="summon-plasma-core" d={buildBandPath(0.42)} fill={`url(#${bandGradientId})`} opacity={0.5 + power * 0.45} />
+            {/* Plasma particle field (replaces the smooth band paths):
+                the flow is torn stellar matter, not a ribbon. Two
+                populations share the centreline - slow fat embers for
+                volume, fast dense sparks that heat up and converge on
+                the horizon - every particle with its own seeded size,
+                speed and turbulence phase, drawn as soft-falloff glow
+                dots in temperature buckets along the fall. */}
+            {Array.from({ length: 34 }).map((_, index) => {
+              const rSpeed = plasmaRand(index, 11)
+              const rPhase = plasmaRand(index, 12)
+              const rLane = plasmaRand(index, 13)
+              const rSize = plasmaRand(index, 14)
+              const speed = 0.1 + rSpeed * 0.13 + power * 0.1
+              const t = (summonFlowTime * speed + rPhase + handIndex * 0.23) % 1
+              const point = flowScatter(t, rLane, rPhase, 0.85 + power * 0.35)
+              const coreR = (1.7 + rSize * 3) * (0.7 + 0.6 * t) * (0.8 + power * 0.35)
+              const bucket = Math.min(5, Math.floor(t * 6))
+              const fadeIn = Math.min(1, t / 0.06)
+              const merge = t > 0.92 ? Math.max(0, (1 - t) / 0.08) : 1
+              const opacity = fadeIn * merge * Math.min(1, (0.2 + t * 0.34 + power * 0.18) * (0.6 + rSpeed * 0.4))
+              return (
+                <circle
+                  key={`ember-${index}`}
+                  className="summon-plasma-particle"
+                  cx={point.x}
+                  cy={point.y}
+                  r={coreR * 3.1}
+                  fill={`url(#${bandGradientId}-dot-${bucket})`}
+                  opacity={opacity}
+                />
+              )
+            })}
+            {Array.from({ length: 150 }).map((_, index) => {
+              const rSpeed = plasmaRand(index, 1)
+              const rPhase = plasmaRand(index, 2)
+              const rLane = plasmaRand(index, 3)
+              const rSize = plasmaRand(index, 4)
+              const speed = 0.2 + rSpeed * 0.26 + power * 0.16
+              const t = (summonFlowTime * speed + rPhase + handIndex * 0.17) % 1
+              const point = flowScatter(t, rLane, rPhase, 0.52 + power * 0.3)
+              const coreR = (0.7 + Math.pow(rSize, 2) * 2.6) * (0.6 + 0.85 * t) * (0.75 + power * 0.45)
+              const bucket = Math.min(5, Math.floor(t * 6))
+              const fadeIn = Math.min(1, t / 0.05)
+              const merge = t > 0.93 ? Math.max(0, (1 - t) / 0.07) : 1
+              const opacity = fadeIn * merge * Math.min(1, (0.34 + t * 0.5 + power * 0.26) * (0.55 + rSpeed * 0.45))
+              const glow = (
+                <circle
+                  key={`spark-${index}`}
+                  className="summon-plasma-particle"
+                  cx={point.x}
+                  cy={point.y}
+                  r={coreR * 3.4}
+                  fill={`url(#${bandGradientId}-dot-${bucket})`}
+                  opacity={opacity}
+                />
+              )
+              if (rSize <= 0.7) return glow
+              return [
+                glow,
+                <circle
+                  key={`spark-core-${index}`}
+                  className="summon-plasma-particle"
+                  cx={point.x}
+                  cy={point.y}
+                  r={coreR * 0.55}
+                  fill="#fff8ea"
+                  opacity={opacity * 0.85}
+                />,
+              ]
+            })}
             <g className="summon-source-drain" transform={`translate(${target.x} ${target.y}) rotate(${Math.atan2(dy, dx) * 180 / Math.PI}) scale(${1 + power * 0.5} 1)`}>
               <path className="summon-source-tear tear-a" d={`M ${-18 + power * 4} -10 C 5 ${-28 - power * 8}, ${42 + power * 18} -14, ${72 + power * 22} -2 C ${41 + power * 13} ${14 + power * 5}, 8 ${19 + power * 7}, ${-18 + power * 4} 8 Z`} />
               <path className="summon-source-tear tear-b" d={`M ${18 + power * 8} -21 C ${42 + power * 13} -32, ${74 + power * 20} -24, ${96 + power * 22} -12 C ${67 + power * 14} -3, ${39 + power * 12} -5, ${18 + power * 8} -21 Z`} />
@@ -420,15 +503,18 @@ function HandEnergyOverlay({
                 )
               })}
             </g>
-            {Array.from({ length: 84 }).map((_, index) => {
+            {/* A thin set of velocity streaks threads through the
+                particles for directional speed - seasoning now, not the
+                body of the flow. */}
+            {Array.from({ length: 24 }).map((_, index) => {
               const speed = 0.24 + (index % 11) * 0.037 + power * 0.18
               const t = (summonFlowTime * speed + index * 0.047 + handIndex * 0.13) % 1
               const point = hugBand(sample(t), t, 0.55)
               const next = hugBand(sample(Math.min(1, t + 0.025 + t * 0.082), index), Math.min(1, t + 0.025 + t * 0.082), 0.55)
-              const stretch = 0.42 + Math.pow(t, 2.3) * 5.2
+              const stretch = 0.42 + Math.pow(t, 2.3) * 3.4
               const brightness = 0.28 + t * 0.68 + power * 0.22
-              const width = Math.max(0.42, 0.62 + Math.pow(t, 2.1) * 3.05 - (index % 4) * 0.18)
-              const merge = t > 0.93 ? Math.max(0, (1 - t) / 0.07) : 1
+              const width = Math.max(0.35, 0.5 + Math.pow(t, 2.1) * 2.3 - (index % 4) * 0.14)
+              const merge = t > 0.85 ? Math.max(0, (1 - t) / 0.15) : 1
               return (
                 <line
                   key={index}
@@ -439,29 +525,7 @@ function HandEnergyOverlay({
                   y2={next.y}
                   style={{ stroke: flowColor(t) }}
                   strokeWidth={width}
-                  opacity={Math.min(1, brightness) * merge}
-                />
-              )
-            })}
-            {Array.from({ length: 46 }).map((_, index) => {
-              const t = (summonFlowTime * (0.3 + (index % 9) * 0.045 + power * 0.3) + index * 0.061) % 1
-              const point = hugBand(sample(t, index), t, 0.7)
-              const next = hugBand(sample(Math.min(1, t + 0.02 + t * 0.1), index), Math.min(1, t + 0.02 + t * 0.1), 0.7)
-              const stretch = 0.6 + Math.pow(t, 2.2) * 4.6
-              const fadeIn = Math.min(1, t / 0.05)
-              const merge = t > 0.9 ? Math.max(0, (1 - t) / 0.1) : 1
-              const width = Math.max(0.5, (index % 6 === 0 ? 3.4 : 2.2) * (1 - t * 0.45))
-              return (
-                <line
-                  key={`mote-${index}`}
-                  className="summon-absorb-mote"
-                  x1={point.x - (next.x - point.x) * stretch}
-                  y1={point.y - (next.y - point.y) * stretch}
-                  x2={next.x}
-                  y2={next.y}
-                  style={{ stroke: flowColor(t) }}
-                  strokeWidth={width}
-                  opacity={fadeIn * merge * Math.min(1, 0.4 + t * 0.55 + power * 0.2)}
+                  opacity={Math.min(1, brightness) * merge * 0.8}
                 />
               )
             })}

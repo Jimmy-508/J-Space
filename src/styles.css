@@ -933,20 +933,8 @@ button:disabled {
   filter: drop-shadow(0 0 18px rgba(255, 214, 120, 0.45));
 }
 
-.summon-plasma-under {
+.summon-plasma-particle {
   mix-blend-mode: screen;
-  filter: blur(7px);
-}
-
-.summon-plasma-band,
-.summon-plasma-core {
-  mix-blend-mode: screen;
-}
-
-.summon-absorb-mote {
-  stroke-linecap: round;
-  vector-effect: non-scaling-stroke;
-  filter: drop-shadow(0 0 6px rgba(255, 220, 128, 0.7));
 }
 
 .summon-sink-glow {
@@ -958,14 +946,14 @@ button:disabled {
 }
 
 .summon-source-tear {
-  fill: rgba(255, 207, 91, 0.26);
+  fill: rgba(255, 207, 91, 0.15);
   stroke: none;
-  filter: blur(0.4px) drop-shadow(0 0 18px rgba(255, 210, 104, 0.9));
+  filter: blur(1.6px) drop-shadow(0 0 18px rgba(255, 210, 104, 0.9));
   animation: summon-source-tear 0.42s ease-in-out infinite alternate;
 }
 
 .summon-source-tear.tear-b {
-  fill: rgba(148, 227, 255, 0.16);
+  fill: rgba(148, 227, 255, 0.09);
   animation-delay: -0.16s;
 }
 
