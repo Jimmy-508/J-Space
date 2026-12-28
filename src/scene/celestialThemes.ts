@@ -20,10 +20,8 @@ import * as THREE from 'three'
  *    (#ffe9a8), and the dust pool / sprite follow the same recipe.
  *    `default` uses neither engine and stays bit-for-bit identical.
  *
- * The active theme is read once from the `?theme=` URL parameter.
- * Since 2026-12-28 the shipping default (no parameter) is `stardust`
- * — the look on the published site. `?theme=default` remains as an
- * opt-out back to the legacy identity preset. Surface textures are
+ * The active theme is read once from the `?theme=` URL parameter
+ * (default: `default`, the identity preset). Surface textures are
  * cached per theme id, so switching presets never mixes skins.
  */
 export interface CelestialThemePreset {
@@ -42,8 +40,7 @@ export interface CelestialThemePreset {
 }
 
 export const CELESTIAL_THEMES: Record<string, CelestialThemePreset> = {
-  // Identity preset: the legacy look, bit-for-bit. No longer the
-  // shipping default (stardust is); kept reachable via ?theme=default.
+  // Identity preset: the shipped look, bit-for-bit.
   default: { id: 'default', hueShift: 0, saturationScale: 1, lightnessShift: 0, dustHueShift: 0 },
   // Festive example (New Year): every body warms toward gold/red and
   // the stardust follows. Deliberately gentle - it proves the reskin
@@ -61,9 +58,9 @@ let cachedTheme: CelestialThemePreset | undefined
 export const getActiveCelestialTheme = (): CelestialThemePreset => {
   if (cachedTheme) return cachedTheme
   const requested = typeof window !== 'undefined'
-    ? new URLSearchParams(window.location.search).get('theme') ?? 'stardust'
-    : 'stardust'
-  cachedTheme = CELESTIAL_THEMES[requested] ?? CELESTIAL_THEMES.stardust
+    ? new URLSearchParams(window.location.search).get('theme') ?? 'default'
+    : 'default'
+  cachedTheme = CELESTIAL_THEMES[requested] ?? CELESTIAL_THEMES.default
   return cachedTheme
 }
 
