@@ -43,10 +43,24 @@ export type CollisionAvoidanceResult = {
 
 export const NODE_BASE_RADII = {
   summon: 0.52,
-  cluster: 0.68,
+  cluster: 0.74,
   content: 0.4,
   default: 0.34,
 } as const
+
+/**
+ * Per-type radii so the graph reads as a star system, not a candy rack:
+ * topic stars are clearly the largest bodies, project / website worlds
+ * sit in the middle, resource moons are smaller, and file ice bodies are
+ * the smallest things on the graph.
+ */
+export const NODE_TYPE_RADII: Record<string, number> = {
+  topic: 0.6,
+  project: 0.47,
+  website: 0.45,
+  resource: 0.36,
+  file: 0.28,
+}
 
 /**
  * Maximum physical mesh scale applied to a knowledge node during hover/focus/selection
@@ -93,9 +107,14 @@ export const getKnowledgeNodeRadius = (
   node: Pick<KnowledgeNode, 'id' | 'url' | 'contentType' | 'imageUrl' | 'type' | 'tags'>,
 ): number => {
   if (node.id === SUMMON_NODE_ID) return NODE_BASE_RADII.summon
-  if (isClusterNode(node)) return NODE_BASE_RADII.cluster
-  if (isContentNode(node)) return NODE_BASE_RADII.content
-  return NODE_BASE_RADII.default
+  const base = isClusterNode(node)
+    ? NODE_BASE_RADII.cluster
+    : NODE_TYPE_RADII[node.type] ?? (isContentNode(node) ? NODE_BASE_RADII.content : NODE_BASE_RADII.default)
+  // Deterministic per-node size jitter (±10%): identical radii on every
+  // ball were a big part of the "lollipop stand" read - real star systems
+  // never line up this evenly. The summon node keeps its exact radius.
+  const jitter = 0.9 + (fnv1a32(`${node.id}:radius`) / 0xffffffff) * 0.2
+  return base * jitter
 }
 
 export const getEffectiveCollisionRadius = (

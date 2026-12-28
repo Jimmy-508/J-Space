@@ -95,6 +95,46 @@ const makeHaloMaterial = (color: number, opacity: number) => new THREE.MeshBasic
   depthWrite: false,
 })
 
+// Back-arc-only patch for tilted node rings (gas-giant planet rings,
+// summon-node dust / thin rings). THE label-striking circle was a tilted
+// ring's FRONT arc: the ring is wider than the body, its plane passes
+// through the node centre, and the front arc projects straight across
+// the label band - additive blending then burned a bright ellipse
+// through the glyphs no matter how high the label's renderOrder sat
+// (the line still showed in every gap of the text). This patch discards
+// every ring fragment on the camera side of the node's centre plane,
+// from any camera angle: the ring can only ever draw BEHIND the centre
+// plane, the label always sits in front of it, so the two can never
+// overlap again. The surviving back arc stays visible outside the
+// body's silhouette and is depth-occluded by the body where it passes
+// behind the disc, so the ring still reads as a physical ring.
+const makeBackArcOnly = <T extends THREE.Material>(material: T): T => {
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        'void main() {',
+        'varying vec3 vRingWorldPos;\nvarying vec3 vRingOrigin;\nvoid main() {',
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vRingWorldPos = (modelMatrix * vec4(position, 1.0)).xyz;
+        vRingOrigin = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;`,
+      )
+    shader.fragmentShader = shader.fragmentShader.replace(
+      'void main() {',
+      `varying vec3 vRingWorldPos;
+      varying vec3 vRingOrigin;
+      void main() {
+        vec3 ringOffset = vRingWorldPos - vRingOrigin;
+        vec3 ringViewDir = cameraPosition - vRingOrigin;
+        if (dot(ringOffset, ringViewDir) > -0.08 * length(ringOffset) * length(ringViewDir)) discard;`,
+    )
+  }
+  material.customProgramCacheKey = () => 'back-arc-ring-v1'
+  return material
+}
+
 export const blackHoleEffectFlags: {
   enableBlackHoleFade: boolean
   enableBlackHoleCurve: boolean
@@ -2176,8 +2216,8 @@ export default function KnowledgeGraph3D({
     // shade, and every sphere gets a real day/night terminator.
     // Ambient drops so the terminator keeps its contrast; the lost
     // base brightness is returned through higher emissive floors.
-    scene.add(new THREE.AmbientLight(0x9fb8ff, 0.5))
-    const light = new THREE.PointLight(0xcddcff, 1.3, 0, 0)
+    scene.add(new THREE.AmbientLight(0x9fb8ff, 0.58))
+    const light = new THREE.PointLight(0xcddcff, 1.6, 0, 0)
     light.position.set(8, 10, 18)
     scene.add(light)
     const pointScale = mount.clientWidth < 760 ? 1.35 : 1.08
@@ -2309,8 +2349,8 @@ export default function KnowledgeGraph3D({
     summonScene.fog = scene.fog
     const summonGroup = new THREE.Group()
     summonGroup.visible = false
-    summonScene.add(new THREE.AmbientLight(0x9fb8ff, 0.5))
-    const summonLight = new THREE.PointLight(0xcddcff, 1.3, 0, 0)
+    summonScene.add(new THREE.AmbientLight(0x9fb8ff, 0.6))
+    const summonLight = new THREE.PointLight(0xcddcff, 1.55, 0, 0)
     summonLight.position.set(8, 10, 18)
     summonScene.add(summonLight)
     summonScene.add(summonGroup)
@@ -3294,7 +3334,7 @@ export default function KnowledgeGraph3D({
         const selected = selectedIdRef.current === node.id
         material.emissiveIntensity = Math.max(
           material.emissiveIntensity,
-          (selected ? 1.75 : 0.86) + farBoost + Math.sin(time * 0.55) * 0.06,
+          (selected ? 1.75 : 1.02) + farBoost + Math.sin(time * 0.55) * 0.06,
         )
       })
       summonEffectsRef.current.forEach((object) => {
@@ -3881,43 +3921,43 @@ export default function KnowledgeGraph3D({
         ? {
             color: 0xffffff, map: summonSurface?.map, bumpMap: summonSurface?.bumpMap, bumpScale: 0.45,
             roughnessMap: summonSurface?.roughnessMap,
-            emissive: summonNodeColors.core, emissiveMap: summonSurface?.map, emissiveIntensity: 0.72,
+            emissive: summonNodeColors.core, emissiveMap: summonSurface?.map, emissiveIntensity: 0.85,
             roughness: 0.95, metalness: 0,
           }
         : celestialKind === 'star'
         ? {
             color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.45,
             roughnessMap: surface?.roughnessMap,
-            emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: isCluster ? 0.9 : 0.62,
+            emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: isCluster ? 1.0 : 0.8,
             roughness: 1, metalness: 0,
           }
         : celestialKind === 'planet'
           ? {
               color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.95,
               roughnessMap: surface?.roughnessMap,
-              emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.42, roughness: 0.95, metalness: 0,
+              emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.6, roughness: 0.95, metalness: 0,
             }
           : celestialKind === 'moon'
             ? {
                 color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 1.1,
                 roughnessMap: surface?.roughnessMap,
-                emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.34, roughness: 1, metalness: 0,
+                emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.5, roughness: 1, metalness: 0,
               }
             : celestialKind === 'gas'
               ? {
                   color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.5,
                   roughnessMap: surface?.roughnessMap,
-                  emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.42, roughness: 0.85, metalness: 0,
+                  emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.6, roughness: 0.85, metalness: 0,
                 }
               : celestialKind === 'ice'
                 ? {
                     color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.65,
                     roughnessMap: surface?.roughnessMap,
-                    emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.44, roughness: 0.55, metalness: 0,
+                    emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.55, roughness: 0.55, metalness: 0,
                   }
                 : {
                     color: nodeColor, emissive: nodeColor,
-                    emissiveIntensity: isCluster ? 0.72 : hasContent ? 0.52 : 0.36,
+                    emissiveIntensity: isCluster ? 0.85 : hasContent ? 0.6 : 0.48,
                     roughness: hasContent ? 0.38 : 0.5,
                   }
       const material = new THREE.MeshStandardMaterial({
@@ -3993,7 +4033,7 @@ export default function KnowledgeGraph3D({
         const ringInner = nodeRadius * (1.34 + ringWidthSeed * 0.3)
         const planetRing = new THREE.Mesh(
           new THREE.RingGeometry(ringInner, ringInner + nodeRadius * (0.5 + ringWidthSeed * 0.5), 72),
-          new THREE.MeshBasicMaterial({
+          makeBackArcOnly(new THREE.MeshBasicMaterial({
             map: gasGiantRingTexture,
             color: new THREE.Color(typeColors[node.type]).lerp(new THREE.Color(0xffffff), 0.25),
             transparent: true,
@@ -4001,7 +4041,7 @@ export default function KnowledgeGraph3D({
             side: THREE.DoubleSide,
             blending: THREE.AdditiveBlending,
             depthWrite: false,
-          }),
+          })),
         )
         planetRing.position.copy(mesh.position)
         const ringSeed = seedFromString(`${node.id}:ring-tilt`)
@@ -4012,12 +4052,18 @@ export default function KnowledgeGraph3D({
       }
       if (hasContent) {
         if (!hasPlanetRing) {
+          // De-lollipop: the old always-on, camera-facing outline ring
+          // around every content ball was the single biggest "candy on a
+          // stick" cue - a perfect uniform circle stamped on each body.
+          // The ring now exists ONLY as hover / selection feedback
+          // (idleHidden: the selection-state effect keeps its opacity at
+          // 0 until the node is hovered, focused or selected).
           const ring = new THREE.Mesh(
             new THREE.RingGeometry(nodeRadius + 0.12, nodeRadius + 0.17, 48),
-            makeHaloMaterial(typeColors[node.type], selectedId ? 0.16 : 0.2),
+            makeHaloMaterial(typeColors[node.type], 0),
           )
           ring.position.copy(mesh.position)
-          ring.userData = { nodeId: node.id, markerKind: 'content-ring', baseOpacity: selectedId ? 0.09 : 0.14, opacityRange: 0.055, baseScale: 1, scaleRange: 0.035, faceCamera: true }
+          ring.userData = { nodeId: node.id, markerKind: 'content-ring', idleHidden: true, baseOpacity: 0, opacityRange: 0, baseScale: 1, scaleRange: 0.035, faceCamera: true }
           contentMarkersRef.current.push(ring)
           group.add(ring)
         }
@@ -4030,8 +4076,11 @@ export default function KnowledgeGraph3D({
           depthWrite: false,
         }))
         flare.position.copy(mesh.position)
-        flare.scale.setScalar(1.02)
-        flare.userData = { nodeId: node.id, markerKind: 'content-flare', baseOpacity: selectedId ? 0.07 : 0.09, opacityRange: 0.04, baseScale: 0.96, scaleRange: 0.08, faceCamera: true }
+        // The glow hugs the body (scales with the node's own radius and
+        // falls off softly) instead of the old fixed 1.02-unit disc that
+        // dwarfed small bodies and read as a stamped halo.
+        flare.scale.setScalar(nodeRadius * 2.3)
+        flare.userData = { nodeId: node.id, markerKind: 'content-flare', baseOpacity: selectedId ? 0.07 : 0.09, opacityRange: 0.04, baseScale: nodeRadius * 2.3, scaleRange: nodeRadius * 0.16, faceCamera: true }
         contentMarkersRef.current.push(flare)
         group.add(flare)
       } else if (isCluster) {
@@ -4052,32 +4101,35 @@ export default function KnowledgeGraph3D({
         corona.userData = { nodeId: node.id, markerKind: 'star-corona', baseOpacity: 0.15, opacityRange: 0.05, speed: 0.33, faceCamera: true, distanceAware: true }
         coreEffectsRef.current.push(corona)
         group.add(corona)
-        const coreRing = new THREE.Mesh(
-          new THREE.RingGeometry(0.92, 0.92 + 0.035, 80),
-          makeHaloMaterial(typeColors[node.type], 0.22),
-        )
-        coreRing.position.copy(mesh.position)
-        coreRing.rotation.set(0.85, 0.2, 0.1)
-        coreRing.userData = { nodeId: node.id, baseOpacity: 0.22 * 0.48, opacityRange: 0.22 * 0.24, speed: 0.36, spin: 0.0018 }
-        coreEffectsRef.current.push(coreRing)
-        group.add(coreRing)
+        // De-lollipop: the perfect tilted core ring plus four evenly
+        // spaced dots on a fixed 1.24 orbit read as a ring stamped
+        // around the star. Replaced by an irregular debris swarm -
+        // seeded motes at varied radii, sizes, opacities and slight
+        // out-of-plane offsets, so the cluster reads as a star with
+        // orbiting rubble, not a candy on a ring.
         const orbit = new THREE.Object3D()
         orbit.position.copy(mesh.position)
         orbit.rotation.set(0.9, 0.18, 0.2)
         orbit.userData = { nodeId: node.id, orbit: true, speed: 0.0032, tiltDrift: 0.00015 }
-        Array.from({ length: 4 }).forEach((_, dotIndex) => {
+        Array.from({ length: 9 }).forEach((_, dotIndex) => {
+          const dotSeed = seedFromString(`${node.id}:orbit-dust:${dotIndex}`)
           const dot = new THREE.Mesh(
-            new THREE.SphereGeometry(0.035, 8, 6),
+            new THREE.SphereGeometry(0.016 + dotSeed * 0.034, 8, 6),
             new THREE.MeshBasicMaterial({
               color: typeColors[node.type],
               transparent: true,
-              opacity: 0.42,
+              opacity: 0.22 + dotSeed * 0.3,
               blending: THREE.AdditiveBlending,
               depthWrite: false,
             }),
           )
-          const angle = (dotIndex / 4) * Math.PI * 2
-          dot.position.set(Math.cos(angle) * 1.24, Math.sin(angle) * 1.24, 0)
+          const angle = dotSeed * Math.PI * 2 + (dotIndex / 9) * Math.PI * 2
+          const orbitRadius = nodeRadius * (1.55 + dotSeed * 0.65)
+          dot.position.set(
+            Math.cos(angle) * orbitRadius,
+            Math.sin(angle) * orbitRadius,
+            (dotSeed - 0.5) * nodeRadius * 0.5,
+          )
           orbit.add(dot)
         })
         coreEffectsRef.current.push(orbit)
@@ -4091,7 +4143,7 @@ export default function KnowledgeGraph3D({
           new THREE.MeshStandardMaterial({
             color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.75,
             roughnessMap: surface?.roughnessMap,
-            emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.34,
+            emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.5,
             roughness: 1, metalness: 0, transparent: false, opacity: 1,
           }),
         )
@@ -4126,8 +4178,8 @@ export default function KnowledgeGraph3D({
           depthWrite: false,
         }))
         starGlow.position.copy(mesh.position)
-        starGlow.scale.setScalar(nodeRadius * 3.1)
-        starGlow.userData = { nodeId: node.id, markerKind: 'star-glow', baseOpacity: 0.12, opacityRange: 0.04, speed: 0.4, faceCamera: true, distanceAware: true }
+        starGlow.scale.setScalar(nodeRadius * 2.7)
+        starGlow.userData = { nodeId: node.id, markerKind: 'star-glow', baseOpacity: 0.11, opacityRange: 0.04, speed: 0.4, faceCamera: true, distanceAware: true }
         coreEffectsRef.current.push(starGlow)
         group.add(starGlow)
       }
@@ -4164,7 +4216,7 @@ export default function KnowledgeGraph3D({
         // One fine orbit dust ring - speckled motes, not a solid band.
         const summonDustRing = new THREE.Mesh(
           new THREE.RingGeometry(0.78, 1.06, 96),
-          new THREE.MeshBasicMaterial({
+          makeBackArcOnly(new THREE.MeshBasicMaterial({
             map: summonDustRingTexture,
             color: summonNodeColors.core,
             transparent: true,
@@ -4172,7 +4224,7 @@ export default function KnowledgeGraph3D({
             side: THREE.DoubleSide,
             blending: THREE.AdditiveBlending,
             depthWrite: false,
-          }),
+          })),
         )
         summonDustRing.position.copy(mesh.position)
         summonDustRing.rotation.set(0.92, 0.24, 0.18)
@@ -4185,7 +4237,7 @@ export default function KnowledgeGraph3D({
         ].forEach((ringConfig) => {
           const summonRing = new THREE.Mesh(
             new THREE.RingGeometry(ringConfig.radius, ringConfig.radius + ringConfig.width, 80),
-            makeHaloMaterial(summonNodeColors.core, ringConfig.opacity),
+            makeBackArcOnly(makeHaloMaterial(summonNodeColors.core, ringConfig.opacity)),
           )
           summonRing.position.copy(mesh.position)
           summonRing.rotation.set(ringConfig.rotation[0], ringConfig.rotation[1], ringConfig.rotation[2])
@@ -4305,7 +4357,7 @@ export default function KnowledgeGraph3D({
       const glowColor = inactive ? 0xc0b59c : holding ? 0xffd48a : armed ? 0xffba5d : palette.glow
       const haloColor = inactive ? 0xd8ceb3 : holding ? 0xffe9bc : armed ? 0xffd48a : palette.halo
       const surfaceTexture = summonCelestialTextures[paletteIndex]
-      const coreEmissiveIntensity = inactive ? 0.32 : holding ? 0.88 : armed ? 1.18 : isSelected ? 1.02 : 0.78
+      const coreEmissiveIntensity = inactive ? 0.45 : holding ? 0.88 : armed ? 1.18 : isSelected ? 1.22 : 1.06
       // Matte planet, not a glass marble: no transmission / clearcoat /
       // iridescence, high roughness, and relief from the seeded bump map.
       // The day/night split is done in the shader patch below (crisper
@@ -4344,7 +4396,7 @@ export default function KnowledgeGraph3D({
           // not just up close.
           float summonLight = dot(normalize(normal), normalize(vec3(-0.46, 0.58, 0.72)));
           float summonDay = smoothstep(-0.3, 0.48, summonLight);
-          diffuseColor.rgb *= mix(vec3(0.17, 0.18, 0.25), vec3(1.3, 1.26, 1.18), summonDay);`,
+          diffuseColor.rgb *= mix(vec3(0.3, 0.31, 0.4), vec3(1.42, 1.38, 1.3), summonDay);`,
         )
         shader.fragmentShader = shader.fragmentShader.replace(
           '#include <emissivemap_fragment>',
@@ -4355,7 +4407,7 @@ export default function KnowledgeGraph3D({
           // and by the day factor so the night side sinks instead of
           // glowing as a flat disc.
           totalEmissiveRadiance *= 0.5 + 0.62 * dot(diffuseColor.rgb, vec3(0.3333));
-          totalEmissiveRadiance *= mix(0.48, 1.0, summonDay);
+          totalEmissiveRadiance *= mix(0.62, 1.05, summonDay);
           float summonRim = pow(1.0 - clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0), 4.15);
           float summonTranslucency = pow(1.0 - abs(summonLight), 2.4);
           totalEmissiveRadiance += vec3(${rimColor.r.toFixed(4)}, ${rimColor.g.toFixed(4)}, ${rimColor.b.toFixed(4)}) * (summonRim * 0.13 + summonTranslucency * 0.04);`,
@@ -4373,14 +4425,14 @@ export default function KnowledgeGraph3D({
         new THREE.SphereGeometry(size * 1.055, 40, 28),
         createSummonAtmosphereMaterial(
           new THREE.Color(haloColor),
-          inactive ? 0.18 : holding ? 1.1 : armed ? 0.95 : isSelected ? 0.85 : 0.42,
+          inactive ? 0.18 : holding ? 1.1 : armed ? 0.95 : isSelected ? 0.85 : 0.52,
         ),
       )
       atmosphere.userData = { role: 'atmosphereShell' }
       root.add(atmosphere)
       // Idle stars keep a much fainter, tighter aura so the solid body
       // leads; selected / armed / holding keep their established presence.
-      const auraOpacity = inactive ? 0.1 : holding ? 0.46 : armed ? 0.38 : isSelected ? 0.24 : 0.12
+      const auraOpacity = inactive ? 0.1 : holding ? 0.46 : armed ? 0.38 : isSelected ? 0.24 : 0.2
       const aura = new THREE.Sprite(new THREE.SpriteMaterial({
         map: softDiscTexture,
         color: haloColor,
@@ -4389,7 +4441,7 @@ export default function KnowledgeGraph3D({
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       }))
-      const auraScale = size * (inactive ? 1.9 : holding ? 3.4 : armed ? 3.15 : isSelected ? 2.32 : 1.85)
+      const auraScale = size * (inactive ? 1.9 : holding ? 3.4 : armed ? 3.15 : isSelected ? 2.32 : 2.05)
       aura.scale.setScalar(auraScale)
       aura.userData = { role: 'celestialAura', baseScale: auraScale, baseOpacity: auraOpacity }
       root.add(aura)
@@ -4781,7 +4833,16 @@ export default function KnowledgeGraph3D({
       const hasContent = isContentNode(node)
       const active = id === selectedId || id === hoveredId || id === focusId
       mat.opacity = 1
-      mat.emissiveIntensity = active ? 1.55 : related.has(id) ? (hasContent ? 0.72 : 0.56) : selectedId ? 0.05 : (hasContent ? 0.6 : isClusterNode(node) ? 0.72 : 0.38)
+      // Kind-aware idle floors (brightness pass): the old flat values
+      // (0.6 / 0.72 / 0.38 regardless of body type) flattened the whole
+      // graph to one dim level. Stars now sit clearly above worlds,
+      // worlds above moons, moons above ice shards.
+      const idleEmissive = id === SUMMON_NODE_ID
+        ? 0.85
+        : isClusterNode(node)
+          ? 0.95
+          : { star: 0.8, planet: 0.66, gas: 0.66, moon: 0.54, ice: 0.56 }[nodeCelestialKind(node.type)] ?? 0.5
+      mat.emissiveIntensity = active ? 1.55 : related.has(id) ? (hasContent ? 0.82 : 0.66) : selectedId ? 0.05 : idleEmissive
       const baseVisualScale = active ? MAX_NODE_VISUAL_SCALE : related.has(id) ? (hasContent ? 1.25 : 1.16) : 1
       mesh.userData.baseVisualScale = baseVisualScale
       mesh.scale.setScalar(baseVisualScale)
@@ -4792,6 +4853,13 @@ export default function KnowledgeGraph3D({
       const active = nodeId === selectedId || nodeId === hoveredId || nodeId === focusId
       const relatedActive = !selectedId || related.has(nodeId)
       const isClusterMarker = object.userData.markerKind === 'cluster-glow'
+      if (object.userData.idleHidden) {
+        // Hover/selection-only outline ring: invisible at idle so the
+        // graph no longer wears a uniform circle on every ball.
+        object.userData.baseOpacity = active ? 0.3 : 0
+        object.userData.opacityRange = active ? 0.05 : 0
+        return
+      }
       const base = active ? 0.22 : related.has(nodeId) ? 0.16 : selectedId ? 0.025 : isClusterMarker ? 0.045 : 0.12
       object.userData.baseOpacity = base
       object.userData.opacityRange = active ? 0.08 : relatedActive ? 0.045 : 0.014
