@@ -4,7 +4,9 @@ import { AudioManager } from './audio/AudioManager'
 import { clearBackgroundMusic, loadBackgroundMusic, saveBackgroundMusic } from './audio/audioStorage'
 import NodeForm from './components/NodeForm'
 import RelationForm from './components/RelationForm'
+import SelectionJourney, { type SelectionJourneyRequest } from './components/SelectionJourney'
 import SummonControls from './components/SummonControls'
+import { NODE_TYPE_LABELS } from './constants/nodeTypes'
 import { normalizedToCoverViewport } from './gesture/coordinateTransform'
 import { GestureStateMachine } from './gesture/gestureStateMachine'
 import { HandTrackingSession } from './gesture/handTracking'
@@ -465,6 +467,9 @@ export default function App() {
   const [blockedExternalUrl, setBlockedExternalUrl] = useState<string>()
   const [customNebulaOpen, setCustomNebulaOpen] = useState(false)
   const [nodeHudExpanded, setNodeHudExpanded] = useState(false)
+  const [selectionJourney, setSelectionJourney] = useState<SelectionJourneyRequest>()
+  const [drawerGlow, setDrawerGlow] = useState<{ key: number; color: string; symbol: string }>()
+  const journeyKeyRef = useRef(0)
   const [gestureEnabled, setGestureEnabled] = useState(false)
   const [hands, setHands] = useState<TrackedHand[]>([])
   const [gestureStatus, setGestureStatus] = useState<GestureStatus>(() => emptyGestureStatus())
@@ -677,6 +682,29 @@ export default function App() {
     setSelectionSource(source)
     setViewerNodeId(node.contentType === 'image' && !!node.imageUrl ? node.id : undefined)
   }, [appMode, pendingSummonTransition])
+
+  const handleSelectionJourney = useCallback((info: { nodeId: string; color: string; point: { x: number; y: number } }) => {
+    if (appMode !== 'universe') return
+    const node = renderedData.nodes.find((item) => item.id === info.nodeId)
+    if (!node || isSystemNode(node)) return
+    journeyKeyRef.current += 1
+    setDrawerGlow(undefined)
+    setSelectionJourney({
+      key: journeyKeyRef.current,
+      nodeId: info.nodeId,
+      color: info.color,
+      symbol: NODE_TYPE_LABELS[node.type].charAt(0),
+      start: info.point,
+    })
+  }, [appMode, renderedData.nodes])
+
+  const handleJourneyArrive = useCallback((journey: SelectionJourneyRequest) => {
+    setDrawerGlow({ key: journey.key, color: journey.color, symbol: journey.symbol })
+  }, [])
+
+  const handleJourneyDone = useCallback((key: number) => {
+    setSelectionJourney((current) => (current?.key === key ? undefined : current))
+  }, [])
 
   const commitSummonMaxNumber = useCallback(() => {
     const parsed = Number(summonMaxNumberInput)
@@ -1340,6 +1368,7 @@ export default function App() {
         onSummonStarHoldChange={holdSummonStar}
         onSummonStarTrigger={triggerSummonStar}
         onSummonResultTargetChange={setSummonResultTarget}
+        onSelectionJourney={handleSelectionJourney}
       />
       <div
         className={`summon-transition-title ${transitionTitle ? 'visible' : ''}`}
@@ -1375,6 +1404,11 @@ export default function App() {
         uiDwellProgress={gestureUiDwell.progress}
         summonEnergyTarget={summonResultTarget}
         summonEnergyActive={isSummonActive && !!holdingSummonStarId && hands.some((hand) => hand.gesture === 'fist' || hand.gesture === 'fistWithIndex')}
+      />
+      <SelectionJourney
+        journey={selectionJourney}
+        onArrive={handleJourneyArrive}
+        onDone={handleJourneyDone}
       />
       <header className="top-bar">
         <div className="title-panel">
@@ -1671,6 +1705,9 @@ export default function App() {
           hasActionBar={isAdmin && !isSystemNode(selected)}
           expanded={nodeHudExpanded}
           onExpandedChange={setNodeHudExpanded}
+          glowKey={drawerGlow?.key}
+          glowColor={drawerGlow?.color}
+          glowSymbol={drawerGlow?.symbol}
           onEdit={setEditing}
           onDelete={async (node) => {
             if (confirm(`確定要刪除「${node.title}」嗎？\n\n與此節點相關的連線也會一併刪除。`)) {

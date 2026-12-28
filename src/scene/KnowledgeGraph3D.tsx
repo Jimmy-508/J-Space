@@ -56,6 +56,7 @@ type Props = {
   onSummonStarHoldChange?: (id?: string) => void
   onSummonStarTrigger?: (id: string) => void
   onSummonResultTargetChange?: (point?: { x: number; y: number }) => void
+  onSelectionJourney?: (info: { nodeId: string; color: string; point: { x: number; y: number } }) => void
 }
 
 const typeColors: Record<string, number> = {
@@ -827,6 +828,7 @@ export default function KnowledgeGraph3D({
   onSummonStarHoldChange,
   onSummonStarTrigger,
   onSummonResultTargetChange,
+  onSelectionJourney,
 }: Props) {
   const mountRef = useRef<HTMLDivElement>(null)
   const sceneRef = useRef<THREE.Scene | null>(null)
@@ -1004,6 +1006,37 @@ export default function KnowledgeGraph3D({
 
   useEffect(() => {
     selectedIdRef.current = selectedId
+  }, [selectedId])
+
+  const onSelectionJourneyRef = useRef(onSelectionJourney)
+  useEffect(() => {
+    onSelectionJourneyRef.current = onSelectionJourney
+  }, [onSelectionJourney])
+
+  const journeySelectionRef = useRef<string | undefined>(undefined)
+  useLayoutEffect(() => {
+    const previous = journeySelectionRef.current
+    journeySelectionRef.current = selectedId
+    if (!selectedId || selectedId === previous) return
+    const camera = cameraRef.current
+    const renderer = rendererRef.current
+    const mesh = nodeMeshesRef.current.get(selectedId)
+    if (!camera || !renderer || !mesh) return
+    mesh.updateWorldMatrix(true, false)
+    const world = new THREE.Vector3()
+    mesh.getWorldPosition(world)
+    const projected = world.project(camera)
+    if (projected.z < -1 || projected.z > 1) return
+    const canvasRect = renderer.domElement.getBoundingClientRect()
+    const x = canvasRect.left + (projected.x * 0.5 + 0.5) * canvasRect.width
+    const y = canvasRect.top + (-projected.y * 0.5 + 0.5) * canvasRect.height
+    const node = mesh.userData.node as KnowledgeNode | undefined
+    const colorHex = typeColors[node?.type ?? 'topic'] ?? typeColors.topic
+    onSelectionJourneyRef.current?.({
+      nodeId: selectedId,
+      color: `#${colorHex.toString(16).padStart(6, '0')}`,
+      point: { x, y },
+    })
   }, [selectedId])
 
   useEffect(() => {

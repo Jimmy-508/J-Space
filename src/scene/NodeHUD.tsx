@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { NODE_TYPE_LABELS } from '../constants/nodeTypes'
 import type { KnowledgeData, KnowledgeLink, KnowledgeNode } from '../types/knowledge'
 
@@ -7,6 +7,9 @@ type Props = {
   data: KnowledgeData
   isAdmin?: boolean
   hasActionBar?: boolean
+  glowKey?: number
+  glowColor?: string
+  glowSymbol?: string
   onEdit: (node: KnowledgeNode) => void
   onDelete: (node: KnowledgeNode) => void
   onAddRelation: () => void
@@ -45,10 +48,24 @@ export default function NodeHUD({
   onOpenExternalLink,
   expanded,
   onExpandedChange,
+  glowKey,
+  glowColor,
+  glowSymbol,
 }: Props) {
   const [layoutMode, setLayoutMode] = useState<'side' | 'bottom'>('bottom')
+  const [glowActive, setGlowActive] = useState(false)
   const previousNodeIdRef = useRef(node?.id)
   const previousLayoutModeRef = useRef(layoutMode)
+
+  useEffect(() => {
+    if (!glowKey) return
+    setGlowActive(true)
+    const timer = window.setTimeout(() => setGlowActive(false), 2000)
+    return () => {
+      window.clearTimeout(timer)
+      setGlowActive(false)
+    }
+  }, [glowKey])
 
   useEffect(() => {
     const updateLayoutMode = () => {
@@ -79,7 +96,14 @@ export default function NodeHUD({
   const getTitle = (id: string) => getNode(id)?.title ?? id
 
   return (
-    <aside data-gesture-block-3d="true" className={`node-drawer ${expanded ? 'expanded' : 'collapsed'} ${layoutMode === 'side' ? 'side-drawer' : 'bottom-drawer'} ${hasActionBar ? 'with-action-bar' : 'without-action-bar'}`}>
+    <aside
+      data-gesture-block-3d="true"
+      className={`node-drawer ${expanded ? 'expanded' : 'collapsed'} ${layoutMode === 'side' ? 'side-drawer' : 'bottom-drawer'} ${hasActionBar ? 'with-action-bar' : 'without-action-bar'} ${glowActive ? 'journey-glow' : ''}`}
+      style={glowActive && glowColor ? ({ '--journey-color': glowColor } as CSSProperties) : undefined}
+    >
+      {glowActive && glowSymbol && !expanded ? (
+        <span className="drawer-journey-icon" aria-hidden="true">{glowSymbol}</span>
+      ) : null}
       <button data-gesture-clickable="true" className="drawer-summary" onClick={() => onExpandedChange(!expanded)} aria-expanded={expanded}>
         <span>
           <small>{NODE_TYPE_LABELS[node.type]} / {node.category || '未分類'}</small>
