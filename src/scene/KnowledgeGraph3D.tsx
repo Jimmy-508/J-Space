@@ -59,22 +59,25 @@ type Props = {
   onSelectionJourney?: (info: { nodeId: string; color: string; point: { x: number; y: number } }) => void
 }
 
-// Jewel re-grade (visual redesign): hues are IDENTICAL to the old
-// pastel set (215/150/40/265/219 degrees) - only saturation and
-// lightness moved into jewel territory (sapphire / emerald / amber /
-// amethyst / ice-diamond), so type identity is unchanged while bodies
-// stop reading as murky pastels once the palette derivation below
-// stopped halving them.
+// Value re-grade (this round, same principle as the summon palettes):
+// hues are IDENTICAL (215/150/40/265/219 degrees) - only saturation
+// and lightness moved, so every body reads as a luminous object
+// against the dark universe instead of a dim ball sinking into it.
+// Website gold goes richer and slightly deeper (pale straw -> saturn
+// gold) so the painter's dark tints land on amber, not mud-brown;
+// file ice-blue gains real saturation so it reads translucent ice,
+// not grey. The nebula background is NOT lifted - contrast comes
+// from the bodies themselves.
 const typeColors: Record<string, number> = {
-  topic: 0x7fc0fb,
-  resource: 0x90eac4,
-  website: 0xfbdb7a,
-  project: 0xc894fb,
-  file: 0xcedcf4,
+  topic: 0x93c9fd,
+  resource: 0x9dedca,
+  website: 0xfed84b,
+  project: 0xcfa2fd,
+  file: 0xd1e0f9,
 }
 
 const summonNodeColors = {
-  core: 0xf2c96d,
+  core: 0xf5d28c,
   midGlow: 0xc99a3d,
   outerGlow: 0x8a6728,
 }
@@ -961,7 +964,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
     body.addColorStop(0, toRgba(core.clone().multiplyScalar(topStop), 1))
     body.addColorStop(0.2, toRgba(core.clone().multiplyScalar(0.9), 1))
     body.addColorStop(0.49, toRgba(core.clone().lerp(glow, midStop), 1))
-    body.addColorStop(0.78, toRgba(core.clone().multiplyScalar(0.74), 1))
+    body.addColorStop(0.78, toRgba(core.clone().multiplyScalar(0.8), 1))
     body.addColorStop(1, toRgba(core.clone().multiplyScalar(bottomStop), 1))
     ctx.fillStyle = body
     ctx.fillRect(0, 0, width, height)
@@ -970,7 +973,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
   }
 
   if (kind === 'planet' || kind === 'moon') {
-    bodyGradient(1.0, 0.4, 0.62)
+    bodyGradient(1.0, 0.4, 0.7)
     // Family-level individuality for rocky worlds: the variant rolls
     // alone only shuffled feature positions inside one statistical
     // recipe. Each planet now rolls a dominant character (continent
@@ -1006,7 +1009,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
       const y = height * 0.14 + rand() * height * 0.72
       const radius = (16 + rand() * 74) * S * (coarse ? 1.8 : 1)
       const lighten = rand() > 0.44
-      const tint = lighten ? glow.clone().lerp(halo, 0.35) : core.clone().multiplyScalar(0.5)
+      const tint = lighten ? glow.clone().lerp(halo, 0.35) : core.clone().multiplyScalar(0.58)
       blob(ctx, x, y, radius, toRgba(tint, coarse ? 0.2 + rand() * 0.22 : 0.1 + rand() * 0.16))
       const shade = lighten ? 178 + Math.floor(rand() * 56) : 46 + Math.floor(rand() * 40)
       blob(bumpCtx, x, y, radius, `rgba(${shade}, ${shade}, ${shade}, ${coarse ? 0.3 + rand() * 0.28 : 0.22 + rand() * 0.24})`)
@@ -1024,7 +1027,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
       const cx = rand() * width
       const cy = height * 0.16 + rand() * height * 0.68
       const lighten = rand() > 0.4
-      const tint = lighten ? glow.clone().lerp(halo, 0.3) : core.clone().multiplyScalar(0.42)
+      const tint = lighten ? glow.clone().lerp(halo, 0.3) : core.clone().multiplyScalar(0.52)
       const shade = lighten ? 196 : 34
       const blobs = 6 + Math.floor(rand() * 5)
       for (let index = 0; index < blobs; index += 1) {
@@ -1186,8 +1189,8 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
       body.addColorStop(0, toRgba(gCore.clone().multiplyScalar(1.02), 1))
       body.addColorStop(0.2, toRgba(gCore.clone().multiplyScalar(0.9), 1))
       body.addColorStop(0.49, toRgba(gCore.clone().lerp(gGlow, 0.45), 1))
-      body.addColorStop(0.78, toRgba(gCore.clone().multiplyScalar(0.74), 1))
-      body.addColorStop(1, toRgba(gCore.clone().multiplyScalar(0.66), 1))
+      body.addColorStop(0.78, toRgba(gCore.clone().multiplyScalar(0.8), 1))
+      body.addColorStop(1, toRgba(gCore.clone().multiplyScalar(0.72), 1))
       ctx.fillStyle = body
       ctx.fillRect(0, 0, width, height)
       bumpCtx.fillStyle = 'rgb(128, 128, 128)'
@@ -1227,7 +1230,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
     if (gasFamily === 0) {
       // Mottled cloud masses: big soft puffs in three tints, no
       // banding anywhere - the anti-wood-grain family.
-      const tints = [gGlow, gHalo, gCore.clone().multiplyScalar(0.68), gGlow.clone().lerp(gHalo, 0.5)]
+      const tints = [gGlow, gHalo, gCore.clone().multiplyScalar(0.78), gGlow.clone().lerp(gHalo, 0.5)]
       const puffs = 24 + Math.floor(rand() * 10)
       for (let index = 0; index < puffs; index += 1) {
         const x = rand() * width
@@ -1255,7 +1258,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
       const wide = rand() < 0.55
       const targetCount = wide ? 5 + Math.floor(rand() * 3) : 11 + Math.floor(rand() * 5)
       const contrast = 0.13 + rand() * 0.19
-      const tints = [gHalo, gGlow, gCore.clone().multiplyScalar(0.7)]
+      const tints = [gHalo, gGlow, gCore.clone().multiplyScalar(0.78)]
       let y = 0
       let band = 0
       while (y < height && band < targetCount + 4) {
@@ -1319,7 +1322,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
         ctx.fillStyle = toRgba(band % 2 === 0 ? gGlow : gHalo, 0.05)
         ctx.fillRect(0, (height / 3) * band, width, height / 3)
       }
-      const tints = [gHalo, gGlow, gCore.clone().multiplyScalar(0.66)]
+      const tints = [gHalo, gGlow, gCore.clone().multiplyScalar(0.76)]
       for (let index = 0; index < 240; index += 1) {
         const x = rand() * width
         const y = rand() * height
@@ -1703,13 +1706,13 @@ const deriveNodeCelestialPalette = (typeColor: number, desaturate = 0): Celestia
     return color.clone().lerp(gray, desaturate)
   }
   return {
-    // Redesign: the old core was the type color HALVED, and the surface
-    // painter then multiplied it again by 0.16-0.62 - bodies rendered
-    // at a fraction of their type color and read as dark mud. The core
-    // now keeps 82% of the jewel tone; depth comes from the lights,
-    // not from pre-darkened albedo.
-    core: soften(base.clone().multiplyScalar(0.82)).getHex(),
-    glow: soften(base.clone()).getHex(),
+    // Value re-grade: the core now keeps 95% of the (already lifted)
+    // type colour plus a step toward white, and the glow lifts 8%
+    // toward white as well - the painter's own gradient and terrain
+    // tints supply the shading range, so the albedo entering them has
+    // to start bright or every multiplication lands in the murk.
+    core: soften(base.clone().multiplyScalar(0.95).lerp(new THREE.Color(0xffffff), 0.06)).getHex(),
+    glow: soften(lift(base, 0.08)).getHex(),
     halo: soften(lift(base, 0.5)).getHex(),
     particle: soften(lift(base, 0.68)).getHex(),
   }
@@ -2272,7 +2275,7 @@ export default function KnowledgeGraph3D({
     if (cached) return cached
     const palette = kind === 'void'
       ? deriveVoidPalette(node)
-      : jitterNodePalette(deriveNodeCelestialPalette(typeColors[node.type] ?? typeColors.topic, kind === 'moon' ? 0.15 : 0), node.id)
+      : jitterNodePalette(deriveNodeCelestialPalette(typeColors[node.type] ?? typeColors.topic, kind === 'moon' ? 0.38 : 0), node.id)
     const surface = createCelestialSurface(kind, palette, seedFromString(node.id), 512, 256, false, seedFromString(node.id))
     nodeSurfaceCacheRef.current.set(key, surface)
     return surface
@@ -2523,8 +2526,8 @@ export default function KnowledgeGraph3D({
     // shade, and every sphere gets a real day/night terminator.
     // Ambient drops so the terminator keeps its contrast; the lost
     // base brightness is returned through higher emissive floors.
-    scene.add(new THREE.AmbientLight(0x9fb8ff, 0.62))
-    const light = new THREE.PointLight(0xcddcff, 1.6, 0, 0)
+    scene.add(new THREE.AmbientLight(0x9fb8ff, 0.68))
+    const light = new THREE.PointLight(0xcddcff, 1.85, 0, 0)
     light.position.set(8, 10, 18)
     scene.add(light)
     const pointScale = mount.clientWidth < 760 ? 1.35 : 1.08
@@ -2656,8 +2659,8 @@ export default function KnowledgeGraph3D({
     summonScene.fog = scene.fog
     const summonGroup = new THREE.Group()
     summonGroup.visible = false
-    summonScene.add(new THREE.AmbientLight(0x9fb8ff, 0.64))
-    const summonLight = new THREE.PointLight(0xcddcff, 1.6, 0, 0)
+    summonScene.add(new THREE.AmbientLight(0x9fb8ff, 0.68))
+    const summonLight = new THREE.PointLight(0xcddcff, 1.8, 0, 0)
     summonLight.position.set(8, 10, 18)
     summonScene.add(summonLight)
     summonScene.add(summonGroup)
@@ -4244,7 +4247,7 @@ export default function KnowledgeGraph3D({
         ? {
             color: 0xffffff, map: summonSurface?.map, bumpMap: summonSurface?.bumpMap, bumpScale: 0.45,
             roughnessMap: summonSurface?.roughnessMap,
-            emissive: summonNodeColors.core, emissiveMap: summonSurface?.map, emissiveIntensity: 0.85,
+            emissive: summonNodeColors.core, emissiveMap: summonSurface?.map, emissiveIntensity: 1.05,
             roughness: 0.95, metalness: 0,
           }
         : celestialKind === 'void'
@@ -4263,32 +4266,37 @@ export default function KnowledgeGraph3D({
         ? {
             color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.45,
             roughnessMap: surface?.roughnessMap,
-            emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: isCluster ? 1.0 : 0.9,
+            emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: isCluster ? 1.1 : 1.0,
             roughness: 1, metalness: 0,
           }
         : celestialKind === 'planet'
           ? {
               color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.95,
               roughnessMap: surface?.roughnessMap,
-              emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.72, roughness: 0.95, metalness: 0,
+              emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.78, roughness: 0.95, metalness: 0,
             }
           : celestialKind === 'moon'
             ? {
+                // Moons read as dead grey at full roughness: the palette
+                // now desaturates further toward luminous silver (0.38)
+                // and the material drops to 0.45 roughness so the key
+                // light throws a crystalline / metallic sheen across
+                // the lit face instead of a matte chalk finish.
                 color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 1.1,
                 roughnessMap: surface?.roughnessMap,
-                emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.6, roughness: 1, metalness: 0,
+                emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.68, roughness: 0.45, metalness: 0,
               }
             : celestialKind === 'gas'
               ? {
                   color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.5,
                   roughnessMap: surface?.roughnessMap,
-                  emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.74, roughness: 0.85, metalness: 0,
+                  emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.8, roughness: 0.85, metalness: 0,
                 }
               : celestialKind === 'ice'
                 ? {
                     color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.65,
                     roughnessMap: surface?.roughnessMap,
-                    emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.62, roughness: 0.55, metalness: 0,
+                    emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.72, roughness: 0.55, metalness: 0,
                   }
                 : {
                     color: nodeColor, emissive: nodeColor,
