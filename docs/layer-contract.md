@@ -1,0 +1,55 @@
+# J-Space 圖層契約（Layer Contract）
+
+2026-12-28 訂立。起因：繞行時標籤反覆被一塊半透明色塊洗掉，追了好幾輪。
+隔離實驗（`qa-skin/iso-*.png`，同視角逐層關閉）指名元兇是**關聯節點的
+halo 球殼**——固定半徑 0.56 世界單位的透明球，對半徑 0.34 的小節點來說
+是一片直徑 1.6 倍本體的填色圓盤，滑到任何標籤後方就把字洗掉。
+問題不在某一顆星，在於「皮」與「圖層保證」綁在一起：每次換皮、調透明層，
+標籤可讀性就得重驗一次。本契約把三層拆開，讓換皮永遠不碰標籤。
+
+## 三層與規則
+
+### 1. 本體層（皮住這裡）
+- 節點本體：表面紋理、顏色、發光。**永遠不透明、永遠寫深度**
+  （`transparent: false`、`opacity: 1`、`depthWrite: true`）。
+- 換皮只准動這一層的參數：色盤（`typeColors` 身分色 → `deriveNodeCelestialPalette`）
+  與紋理生成器（`createCelestialSurface` 的 painter）。
+- 身分色（`getNodeColor`／側欄／類型色相）不是皮，不隨主題變。
+
+### 2. 光層（透明元素全歸這層）
+- 成員：大氣殼、halo 殼、flare／corona 精靈、本體 shader 內的 reflection pool。
+- **硬規則：任何光層元素在標籤帶（本體盤面中央帶，`dot(N, V)` 高值區）的
+  貢獻必須為零**——不是調暗，是結構性歸零：
+  - 球殼一律用工廠 `makeHaloShellMaterial`（fresnel rim：面中心 alpha ∝
+    `(1-|dot(N,V)|)^2.4` ≈ 0，只剩邊緣細環），半徑必須與本體成比例，
+    **禁止固定世界半徑**（固定半徑就是這次元兇的成因）。
+  - 大氣殼（`createSummonAtmosphereMaterial`）rim 之外另有明文的
+    label-band dip 乘算，中心恆為 0。
+  - reflection pool 的中心 dip 是 **1.0（全零）**，不准只寫 0.6 之類的
+    「調暗」值。
+  - 扁平環（RingGeometry）不是填色盤，沿用 `makeHaloMaterial` +
+    back-arc 處理即可，但不得改成填色圓盤（DiscGeometry 全圓填色禁止
+    出現在標籤可能經過之處）。
+- 新增光層元素時，先回答一句：「它在標籤帶的貢獻如何歸零？」答不出來
+  就不准上。
+
+### 3. 標籤層
+- 可讀性是契約，不是調參結果：標籤 renderOrder 42–48、`depthTest` 開、
+  錨點 1.12R、白字＋深色描邊／柔影背襯（`createNodeLabelTexture`）。
+- 任何換皮、調光層的工作都不需要、也不應該動標籤層。若某次改版後標籤
+  又被洗，先查光層是否有人違反第 2 層規則，不要回頭改標籤。
+
+## 主題預設（換皮的唯一入口）
+- 結構：`src/scene/celestialThemes.ts` 的 `CELESTIAL_THEMES`。
+  預設只能改：本體色盤的色相／飽和／明度偏移、星塵色相偏移。
+- 切換：URL `?theme=<id>`（預設 `default` 為恆等預設，出貨長相不變）。
+  表面貼圖 cache key 含 theme id，不同預設不混皮。
+- 範例：`newyear`（跨年：整體往金紅暖移、星塵跟暖）。驗證方式：
+  `qa-harness.html?...&theme=newyear` 截圖對照——版面、標籤、光層
+  行為必須與 default 完全同構，只有顏色變。
+- 新增節慶預設 = 在 `CELESTIAL_THEMES` 加一筆，不准為了節慶去改
+  材質、開新透明層、或動標籤。
+
+## 驗收慣例
+換皮或動光層後，至少拍：主圖全景、選取狀態（含關聯節點）、一張近拍。
+檢查三件事：標籤帶無色塊、本體不透明、光層只剩邊緣光。

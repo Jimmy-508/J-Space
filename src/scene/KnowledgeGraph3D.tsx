@@ -5,6 +5,7 @@ import type { TrackedHand } from '../gesture/gestureTypes'
 import { ImageContentViewer3D, type ImageViewerLoadState } from './ImageContentViewer'
 import { createBrightStarfield, createGalaxyBand, createStarfield } from './Starfield'
 import type { NebulaTheme } from './nebulaThemes'
+import { applyThemeToHex, getActiveCelestialTheme, shiftColorHue } from './celestialThemes'
 import { SUMMON_NODE_ID } from '../system/systemNodes'
 import { toVector3, type SummonStar } from '../summon/summonUtils'
 import {
@@ -111,6 +112,61 @@ const makeHaloMaterial = (color: number, opacity: number) => new THREE.MeshBasic
   blending: THREE.AdditiveBlending,
   depthWrite: false,
 })
+
+/**
+ * LIGHT-LAYER CONTRACT — halo SHELLS (see docs/layer-contract.md).
+ *
+ * Isolation experiment (2026-12-28, qa-skin/iso-*): the translucent
+ * "plate" that kept washing over labels was the related-node halo — a
+ * plain transparent sphere shell at a FIXED radius (0.56 world units),
+ * i.e. a filled colour disc ~1.6x the diameter of the small node it
+ * wrapped. Any filled transparent shell is a plate waiting to slide
+ * behind a label, so sphere shells are now FRESNEL RIM shells built
+ * only here: alpha = pow(1 - |dot(N, V)|, 2.4) * uOpacity. Across the
+ * whole disc face — which includes the label band — the contribution
+ * is ~0 by construction; only a thin limb ring glows. Flat rings keep
+ * using makeHaloMaterial above (they are annuli, not filled discs).
+ * Shell radius must stay proportional to the body (call sites), never
+ * a fixed world size.
+ */
+const makeHaloShellMaterial = (color: number, opacity: number) => new THREE.ShaderMaterial({
+  uniforms: {
+    uColor: { value: new THREE.Color(color) },
+    uOpacity: { value: opacity },
+  },
+  vertexShader: `
+    varying vec3 vNormalV;
+    varying vec3 vViewDir;
+    void main() {
+      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      vNormalV = normalize(normalMatrix * normal);
+      vViewDir = normalize(-mv.xyz);
+      gl_Position = projectionMatrix * mv;
+    }
+  `,
+  fragmentShader: `
+    uniform vec3 uColor;
+    uniform float uOpacity;
+    varying vec3 vNormalV;
+    varying vec3 vViewDir;
+    void main() {
+      float facing = abs(dot(normalize(vNormalV), normalize(vViewDir)));
+      float rim = pow(1.0 - facing, 2.4);
+      gl_FragColor = vec4(uColor, rim * uOpacity);
+    }
+  `,
+  transparent: true,
+  depthWrite: false,
+  depthTest: true,
+  blending: THREE.AdditiveBlending,
+})
+
+/** Opacity writer that drives both plain materials and contract shells. */
+const setLayerOpacity = (material: THREE.Material, value: number) => {
+  const shader = material as THREE.ShaderMaterial
+  if (shader.uniforms?.uOpacity) shader.uniforms.uOpacity.value = value
+  else material.opacity = value
+}
 
 // Back-arc-only patch for tilted node rings (gas-giant planet rings,
 // summon-node dust / thin rings). THE label-striking circle was a tilted
@@ -890,6 +946,14 @@ const deriveRoughnessMap = (bumpCanvas: HTMLCanvasElement, base: number, amp: nu
 // clouds / caps - an airless cratered satellite), 'gas' (banded giant),
 // 'ice' (pale crystalline world with crack networks), 'star' (granular
 // glowing stellar surface).
+// SKIN pass note: the brightness re-grade lifted every palette value
+// into a narrow bright band, and the terrain features - drawn as soft
+// blobs at 0.05-0.3 alpha over that bright base - lost their albedo
+// contrast; worlds read as smooth billiard balls with only bump
+// shading left. Feature alphas and dark-tint depths below are set so
+// the COLOR map itself carries clear light/dark terrain again (the
+// palette's lightness / saturation are unchanged - contrast lives in
+// the features, not in a darker base).
 type CelestialPalette = { core: number; glow: number; halo: number; particle: number }
 type CelestialKind = 'planet' | 'moon' | 'gas' | 'ice' | 'star' | 'void'
 
@@ -1009,8 +1073,8 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
       const y = height * 0.14 + rand() * height * 0.72
       const radius = (16 + rand() * 74) * S * (coarse ? 1.8 : 1)
       const lighten = rand() > 0.44
-      const tint = lighten ? glow.clone().lerp(halo, 0.35) : core.clone().multiplyScalar(0.58)
-      blob(ctx, x, y, radius, toRgba(tint, coarse ? 0.2 + rand() * 0.22 : 0.1 + rand() * 0.16))
+      const tint = lighten ? glow.clone().lerp(halo, 0.35) : core.clone().multiplyScalar(0.42)
+      blob(ctx, x, y, radius, toRgba(tint, coarse ? 0.2 + rand() * 0.22 : 0.17 + rand() * 0.19))
       const shade = lighten ? 178 + Math.floor(rand() * 56) : 46 + Math.floor(rand() * 40)
       blob(bumpCtx, x, y, radius, `rgba(${shade}, ${shade}, ${shade}, ${coarse ? 0.3 + rand() * 0.28 : 0.22 + rand() * 0.24})`)
       if (x < radius) {
@@ -1027,14 +1091,14 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
       const cx = rand() * width
       const cy = height * 0.16 + rand() * height * 0.68
       const lighten = rand() > 0.4
-      const tint = lighten ? glow.clone().lerp(halo, 0.3) : core.clone().multiplyScalar(0.52)
+      const tint = lighten ? glow.clone().lerp(halo, 0.3) : core.clone().multiplyScalar(0.4)
       const shade = lighten ? 196 : 34
       const blobs = 6 + Math.floor(rand() * 5)
       for (let index = 0; index < blobs; index += 1) {
         const x = cx + (rand() - 0.5) * 150 * S * (coarse ? 1.25 : 1)
         const y = cy + (rand() - 0.5) * 64 * S * (coarse ? 1.2 : 1)
         const radius = (14 + rand() * 32) * S * (coarse ? 1.7 : 1)
-        blob(ctx, x, y, radius, toRgba(tint, coarse ? 0.26 + rand() * 0.19 : 0.16 + rand() * 0.15))
+        blob(ctx, x, y, radius, toRgba(tint, coarse ? 0.26 + rand() * 0.19 : 0.24 + rand() * 0.18))
         blob(bumpCtx, x, y, radius, `rgba(${shade}, ${shade}, ${shade}, ${coarse ? 0.38 + rand() * 0.24 : 0.3 + rand() * 0.22})`)
       }
     }
@@ -1049,7 +1113,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
       const x = rand() * width
       const y = height * 0.1 + rand() * height * 0.8
       const radius = (9 + rand() * 17) * S * (coarse ? 1.9 : vCraterScale * famBasinScale)
-      const floorAlpha = coarse ? 0.3 + rand() * 0.14 : 0.22 + rand() * 0.12
+      const floorAlpha = coarse ? 0.3 + rand() * 0.14 : 0.36 + rand() * 0.14
       const bowlShade = ctx.createRadialGradient(x, y, radius * 0.08, x, y, radius * 1.22)
       bowlShade.addColorStop(0, `rgba(0, 0, 0, ${floorAlpha})`)
       bowlShade.addColorStop(0.62, `rgba(0, 0, 0, ${floorAlpha * 0.72})`)
@@ -1073,7 +1137,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
       const radius = coarse ? (2.6 + rand() * rand() * 11) * S : (1.4 + rand() * rand() * 6.2) * S
       // Soft bowl shading only - the old bright arc stroke on every
       // small crater tiled the surface with tiny wireframe rings.
-      const pitAlpha = coarse ? 0.2 + rand() * 0.15 : 0.15 + rand() * 0.13
+      const pitAlpha = coarse ? 0.2 + rand() * 0.15 : 0.26 + rand() * 0.16
       const pit = ctx.createRadialGradient(x, y, radius * 0.1, x, y, radius * 1.15)
       pit.addColorStop(0, `rgba(0, 0, 0, ${pitAlpha})`)
       pit.addColorStop(0.8, `rgba(0, 0, 0, ${pitAlpha * 0.45})`)
@@ -1112,7 +1176,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
         const y = height * 0.12 + rand() * height * 0.76
         const length = (40 + rand() * 130) * S * (coarse ? 1.25 : 1)
         const gradient = ctx.createRadialGradient(x, y, 0, x, y, length)
-        gradient.addColorStop(0, toRgba(halo, (coarse ? 0.09 + rand() * 0.08 : 0.05 + rand() * 0.06) * famMul.cloudAlpha))
+        gradient.addColorStop(0, toRgba(halo, (coarse ? 0.09 + rand() * 0.08 : 0.07 + rand() * 0.07) * famMul.cloudAlpha))
         gradient.addColorStop(1, 'rgba(0, 0, 0, 0)')
         ctx.save()
         ctx.translate(x, y)
@@ -1237,7 +1301,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
         const y = rand() * height
         const radius = (26 + rand() * 72) * S
         const tint = tints[index % tints.length]
-        softBlob(x, y, radius, tint, 0.1 + rand() * 0.15, 0.5 + rand() * 0.35)
+        softBlob(x, y, radius, tint, 0.17 + rand() * 0.19, 0.5 + rand() * 0.35)
         const shade = 148 + Math.floor(rand() * 44)
         blob(bumpCtx, x, y, radius * 0.8, `rgba(${shade}, ${shade}, ${shade}, ${0.1 + rand() * 0.1})`)
       }
@@ -1245,11 +1309,11 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
         const x = rand() * width
         const y = rand() * height
         const radius = (8 + rand() * 22) * S
-        softBlob(x, y, radius, tints[Math.floor(rand() * tints.length)], 0.08 + rand() * 0.1, 0.55 + rand() * 0.3)
+        softBlob(x, y, radius, tints[Math.floor(rand() * tints.length)], 0.13 + rand() * 0.13, 0.55 + rand() * 0.3)
       }
       const ovals = Math.floor(rand() * 3)
       for (let index = 0; index < ovals; index += 1) {
-        stormOval(rand() * width, height * 0.2 + rand() * height * 0.6, (14 + rand() * 24) * S, index % 2 === 0 ? gHalo : gCore, 0.12 + rand() * 0.1)
+        stormOval(rand() * width, height * 0.2 + rand() * height * 0.6, (14 + rand() * 24) * S, index % 2 === 0 ? gHalo : gCore, 0.18 + rand() * 0.12)
       }
     } else if (gasFamily === 1) {
       // Soft bands, but per-node in every dimension the old recipe held
@@ -1257,7 +1321,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
       // per-band diagonal slope, and a per-node contrast level.
       const wide = rand() < 0.55
       const targetCount = wide ? 5 + Math.floor(rand() * 3) : 11 + Math.floor(rand() * 5)
-      const contrast = 0.13 + rand() * 0.19
+      const contrast = 0.22 + rand() * 0.22
       const tints = [gHalo, gGlow, gCore.clone().multiplyScalar(0.78)]
       let y = 0
       let band = 0
@@ -1288,7 +1352,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
       // storm placed off-centre (a centred spiral is the candy swirl
       // being abolished), arms unwinding outward and fading.
       for (let index = 0; index < 9; index += 1) {
-        softBlob(rand() * width, rand() * height, (34 + rand() * 60) * S, index % 2 === 0 ? gGlow : gHalo, 0.05 + rand() * 0.05, 0.6)
+        softBlob(rand() * width, rand() * height, (34 + rand() * 60) * S, index % 2 === 0 ? gGlow : gHalo, 0.09 + rand() * 0.07, 0.6)
       }
       const drawVortex = (vx: number, vy: number, vRadius: number, strength: number) => {
         const armTints = [gHalo, gGlow.clone().lerp(gHalo, 0.4), gGlow]
@@ -1302,12 +1366,12 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
             const x = vx + Math.cos(angle) * dist
             const y = vy + Math.sin(angle) * dist * 0.55
             const radius = (4 + t * 17 + rand() * 5) * S * (vRadius / (66 * S))
-            softBlob(x, y, radius, armTints[arm % armTints.length], strength * (0.2 * (1 - t * 0.55) + 0.03), 0.62)
+            softBlob(x, y, radius, armTints[arm % armTints.length], strength * (0.3 * (1 - t * 0.55) + 0.04), 0.62)
             blob(bumpCtx, x, y, radius, `rgba(168, 168, 168, ${0.08 + rand() * 0.07})`)
           }
         }
-        blob(ctx, vx, vy, vRadius * 0.34, toRgba(gHalo, strength * 0.34))
-        blob(ctx, vx, vy, vRadius * 0.17, toRgba(gGlow, strength * 0.26))
+        blob(ctx, vx, vy, vRadius * 0.34, toRgba(gHalo, strength * 0.46))
+        blob(ctx, vx, vy, vRadius * 0.17, toRgba(gGlow, strength * 0.34))
         blob(bumpCtx, vx, vy, vRadius * 0.3, `rgba(205, 205, 205, ${0.1 + rand() * 0.08})`)
       }
       drawVortex(width * (0.22 + rand() * 0.56), height * (0.3 + rand() * 0.4), (48 + rand() * 36) * S, 1)
@@ -1319,7 +1383,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
       // dashes over a barely-there band wash - a granular, fractured
       // skin with no long horizontal structure at all.
       for (let band = 0; band < 3; band += 1) {
-        ctx.fillStyle = toRgba(band % 2 === 0 ? gGlow : gHalo, 0.05)
+        ctx.fillStyle = toRgba(band % 2 === 0 ? gGlow : gHalo, 0.09)
         ctx.fillRect(0, (height / 3) * band, width, height / 3)
       }
       const tints = [gHalo, gGlow, gCore.clone().multiplyScalar(0.76)]
@@ -1327,7 +1391,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
         const x = rand() * width
         const y = rand() * height
         const tint = tints[Math.floor(rand() * tints.length)]
-        const alpha = 0.08 + rand() * 0.13
+        const alpha = 0.14 + rand() * 0.16
         if (rand() < 0.45) {
           // Short dash shard.
           ctx.save()
@@ -1346,14 +1410,14 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
         }
       }
       for (let index = 0; index < 14; index += 1) {
-        softBlob(rand() * width, rand() * height, (10 + rand() * 15) * S, tints[index % tints.length], 0.07 + rand() * 0.07, 0.5)
+        softBlob(rand() * width, rand() * height, (10 + rand() * 15) * S, tints[index % tints.length], 0.11 + rand() * 0.09, 0.5)
       }
     } else {
       // Flow streaks: long thin currents drifting horizontally at
       // scattered latitudes, layered over two whisper bands - motion
       // lines, not stacked planks.
       for (let band = 0; band < 2; band += 1) {
-        ctx.fillStyle = toRgba(band % 2 === 0 ? gGlow : gHalo, 0.05)
+        ctx.fillStyle = toRgba(band % 2 === 0 ? gGlow : gHalo, 0.09)
         ctx.fillRect(0, height * (0.18 + band * 0.42), width, height * 0.3)
       }
       const streaks = 30 + Math.floor(rand() * 12)
@@ -1362,7 +1426,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
         const y = rand() * height
         const length = (90 + rand() * 180) * S
         const tint = index % 2 === 0 ? gHalo : gGlow
-        const alpha = 0.07 + rand() * 0.11
+        const alpha = 0.12 + rand() * 0.14
         softBlob(x, y, length * 0.5, tint, alpha, 0.05 + rand() * 0.05)
         softBlob(x + length * 0.32, y + (rand() - 0.5) * 7 * S, length * 0.3, tint, alpha * 0.7, 0.05 + rand() * 0.04)
         blob(bumpCtx, x, y, length * 0.4, `rgba(150, 150, 150, 0.05)`)
@@ -1376,7 +1440,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
     for (let index = 0; index < 320; index += 1) {
       const x = rand() * width
       const y = rand() * height
-      ctx.fillStyle = rand() > 0.5 ? toRgba(gHalo, 0.045) : 'rgba(0, 0, 0, 0.045)'
+      ctx.fillStyle = rand() > 0.5 ? toRgba(gHalo, 0.065) : 'rgba(0, 0, 0, 0.065)'
       ctx.fillRect(x, y, (5 + rand() * 18) * S, 1.1 * S)
     }
   } else if (kind === 'ice') {
@@ -1400,7 +1464,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
       const x = rand() * width
       const y = rand() * height
       const radius = (20 + rand() * 60) * S * iceBlobScale
-      blob(ctx, x, y, radius, toRgba(rand() > 0.5 ? halo : core, 0.05 + rand() * 0.07))
+      blob(ctx, x, y, radius, toRgba(rand() > 0.5 ? halo : core, 0.1 + rand() * 0.1))
       blob(bumpCtx, x, y, radius, `rgba(178, 178, 178, ${0.12 + rand() * 0.14})`)
     }
     // Crack network: branching random walks, bright ice line over a soft
@@ -1432,8 +1496,8 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
         target.lineWidth = lineWidth
         target.stroke()
       }
-      drawWalk(ctx, toRgba(core, 0.28), 2.4 * S * iceCrackWidth, 0.8 * S)
-      drawWalk(ctx, 'rgba(255, 255, 255, 0.5)', 1.3 * S * iceCrackWidth, 0)
+      drawWalk(ctx, toRgba(core, 0.42), 2.4 * S * iceCrackWidth, 0.8 * S)
+      drawWalk(ctx, 'rgba(255, 255, 255, 0.62)', 1.3 * S * iceCrackWidth, 0)
       drawWalk(bumpCtx, 'rgba(40, 40, 40, 0.55)', 2 * S * iceCrackWidth, 0)
     }
     // Sparkle specks.
@@ -1462,7 +1526,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
     for (let centerIndex = 0; centerIndex < 2; centerIndex += 1) {
       const cx = width * (0.28 + centerIndex * 0.44) + (rand() - 0.5) * 40 * S
       const cy = height * (0.34 + centerIndex * 0.3) + (rand() - 0.5) * 24 * S
-      blob(ctx, cx, cy, (90 + rand() * 60) * S, toRgba(glow, 0.17))
+      blob(ctx, cx, cy, (90 + rand() * 60) * S, toRgba(glow, 0.23))
       blob(bumpCtx, cx, cy, (80 + rand() * 50) * S, 'rgba(158, 158, 158, 0.16)')
       for (let arm = 0; arm < 3; arm += 1) {
         const armPhase = (arm / 3) * Math.PI * 2 + rand() * 0.5
@@ -1475,7 +1539,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
           const x = cx + Math.cos(angle) * dist
           const y = cy + Math.sin(angle) * dist * 0.52
           const radius = (5 + t * 21 + rand() * 6) * S
-          blob(ctx, x, y, radius, toRgba(tint, 0.09 + (1 - t) * 0.13 + rand() * 0.04))
+          blob(ctx, x, y, radius, toRgba(tint, 0.13 + (1 - t) * 0.18 + rand() * 0.05))
           blob(bumpCtx, x, y, radius, `rgba(${150 + Math.floor(rand() * 22)}, ${150 + Math.floor(rand() * 22)}, ${150 + Math.floor(rand() * 22)}, ${0.1 + rand() * 0.1})`)
         }
       }
@@ -1507,7 +1571,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
       const x = rand() * width
       const y = rand() * height
       const radius = (26 + rand() * 70) * S
-      blob(ctx, x, y, radius, toRgba(halo, 0.1 + rand() * 0.13))
+      blob(ctx, x, y, radius, toRgba(halo, 0.16 + rand() * 0.16))
     }
     if (starFamily === 2) {
       // Dark convection lanes between the bright faculae patches.
@@ -1515,7 +1579,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
         const x = rand() * width
         const y = rand() * height
         const radius = (20 + rand() * 42) * S
-        blob(ctx, x, y, radius, toRgba(core, 0.13 + rand() * 0.08))
+        blob(ctx, x, y, radius, toRgba(core, 0.2 + rand() * 0.1))
         blob(bumpCtx, x, y, radius, `rgba(70, 70, 70, ${0.14 + rand() * 0.1})`)
       }
     }
@@ -1526,7 +1590,7 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
       const bright = rand() > 0.42
       ctx.beginPath()
       ctx.arc(x, y, radius, 0, Math.PI * 2)
-      ctx.fillStyle = bright ? `rgba(255, 255, 255, ${0.1 + rand() * 0.24})` : toRgba(core, 0.08 + rand() * 0.16)
+      ctx.fillStyle = bright ? `rgba(255, 255, 255, ${0.14 + rand() * 0.26})` : toRgba(core, 0.13 + rand() * 0.19)
       ctx.fill()
       const shade = bright ? 215 : 70
       bumpCtx.beginPath()
@@ -1537,12 +1601,17 @@ const createCelestialSurface = (kind: CelestialKind, palette: CelestialPalette, 
   }
 
   const map = new THREE.CanvasTexture(canvas)
-  map.minFilter = THREE.LinearFilter
+  // Mipmapped minification (same choice the summon-star path already
+  // makes): without mip levels the 512x256 terrain samples as aliased
+  // noise at gameplay distance and the eye averages it into a smooth
+  // billiard ball; with them, continents / basins / bands average into
+  // readable tonal regions - the surface "skin" survives the distance.
+  map.minFilter = THREE.LinearMipmapLinearFilter
   map.magFilter = THREE.LinearFilter
   map.colorSpace = THREE.SRGBColorSpace
   map.wrapS = THREE.RepeatWrapping
   const bumpMap = new THREE.CanvasTexture(bumpCanvas)
-  bumpMap.minFilter = THREE.LinearFilter
+  bumpMap.minFilter = THREE.LinearMipmapLinearFilter
   bumpMap.magFilter = THREE.LinearFilter
   bumpMap.wrapS = THREE.RepeatWrapping
   // Per-kind roughness character (the material's scalar roughness stays
@@ -1641,7 +1710,7 @@ const getSummonNodeSurface = () => {
     ctx.translate(x, y)
     ctx.scale(1, 0.32)
     ctx.translate(-x, -y)
-    blob(ctx, x, y, radius, toRgba(core.clone().multiplyScalar(0.55), 0.1 + rand() * 0.07))
+    blob(ctx, x, y, radius, toRgba(core.clone().multiplyScalar(0.55), 0.15 + rand() * 0.09))
     ctx.restore()
   }
   // Dense convection granulation - the "rich" in this star's skin.
@@ -1652,7 +1721,7 @@ const getSummonNodeSurface = () => {
     const bright = rand() > 0.4
     ctx.beginPath()
     ctx.arc(x, y, radius, 0, Math.PI * 2)
-    ctx.fillStyle = bright ? `rgba(255, 246, 214, ${0.1 + rand() * 0.26})` : toRgba(core.clone().multiplyScalar(0.6), 0.08 + rand() * 0.17)
+    ctx.fillStyle = bright ? `rgba(255, 246, 214, ${0.1 + rand() * 0.26})` : toRgba(core.clone().multiplyScalar(0.6), 0.12 + rand() * 0.2)
     ctx.fill()
     const shade = bright ? 218 : 66
     bumpCtx.beginPath()
@@ -1995,7 +2064,13 @@ const createSummonAtmosphereMaterial = (color: THREE.Color, strength: number) =>
       // shell may never again out-shine the body it wraps (that was
       // the whole "glass bubble" read: bright rim, absent body).
       float rim = pow(1.0 - abs(dot(normalize(vNormalV), normalize(vViewDir))), 4.4);
-      gl_FragColor = vec4(uColor * rim * uStrength, 1.0);
+      // Layer contract (docs/layer-contract.md): the label band is a
+      // hard zero for every light layer. The rim term already sends
+      // the face contribution to ~0; this dip makes the centre of the
+      // disc EXACTLY zero so the guarantee is structural, not a
+      // side effect of the rim exponent a reskin might retune.
+      float labelBandDip = 1.0 - smoothstep(0.80, 0.97, abs(dot(normalize(vNormalV), normalize(vViewDir))));
+      gl_FragColor = vec4(uColor * rim * labelBandDip * uStrength, 1.0);
     }
   `,
   transparent: true,
@@ -2422,12 +2497,22 @@ export default function KnowledgeGraph3D({
   // bounded: two 512x256 canvases.
   const nodeSurfaceCacheRef = useRef(new Map<string, { map: THREE.Texture; bumpMap: THREE.Texture; roughnessMap: THREE.Texture }>())
   const getNodeCelestialSurface = (node: KnowledgeNode, kind: CelestialKind) => {
-    const key = `${node.id}:${node.type}`
+    // Theme presets (celestialThemes.ts) retint ONLY this palette -
+    // the body layer. The cache key carries the theme id so a reskin
+    // never serves another preset's surfaces.
+    const theme = getActiveCelestialTheme()
+    const key = `${theme.id}:${node.id}:${node.type}`
     const cached = nodeSurfaceCacheRef.current.get(key)
     if (cached) return cached
-    const palette = kind === 'void'
+    const rawPalette = kind === 'void'
       ? deriveVoidPalette(node)
       : jitterNodePalette(deriveNodeCelestialPalette(typeColors[node.type] ?? typeColors.topic, kind === 'moon' ? 0.78 : 0), node.id)
+    const palette: CelestialPalette = {
+      core: applyThemeToHex(rawPalette.core, theme),
+      glow: applyThemeToHex(rawPalette.glow, theme),
+      halo: applyThemeToHex(rawPalette.halo, theme),
+      particle: applyThemeToHex(rawPalette.particle, theme),
+    }
     const surface = createCelestialSurface(kind, palette, seedFromString(node.id), 512, 256, false, seedFromString(node.id))
     nodeSurfaceCacheRef.current.set(key, surface)
     return surface
@@ -3725,7 +3810,7 @@ export default function KnowledgeGraph3D({
         const baseScale = object.userData.baseScale ?? 1
         const pulse = Math.sin(time * (object.userData.speed ?? 1) + index * 1.4) * 0.5 + 0.5
         object.scale.setScalar(baseScale + pulse * (object.userData.scaleRange ?? 0.3))
-        material.opacity = (object.userData.baseOpacity ?? 0.22) * (1 - pulse * (object.userData.fade ?? 0.45))
+        setLayerOpacity(material, (object.userData.baseOpacity ?? 0.22) * (1 - pulse * (object.userData.fade ?? 0.45)))
         if (object.userData.faceCamera) faceCameraLocal(object)
       })
       selectBurstRef.current = selectBurstRef.current.filter((burst) => {
@@ -3789,8 +3874,9 @@ export default function KnowledgeGraph3D({
         const nodeId = object.userData.nodeId as string | undefined
         const nodeMesh = nodeId ? nodeMeshesRef.current.get(nodeId) : undefined
         if (nodeMesh) object.position.copy(nodeMesh.position)
-        const material = (object as THREE.Mesh).material as THREE.MeshBasicMaterial
-        material.opacity = 0.12 + Math.sin(time * 1.05 + index) * 0.04
+        // Rim-shell peak (the shell's face contributes ~0, so the peak
+        // can run brighter than the old filled disc ever could).
+        setLayerOpacity((object as THREE.Mesh).material as THREE.Material, 0.42 + Math.sin(time * 1.05 + index) * 0.1)
       })
       group.getWorldQuaternion(labelParentInverseQuaternion).invert()
       labelSpritesRef.current.forEach((label) => {
@@ -4464,7 +4550,7 @@ export default function KnowledgeGraph3D({
             // the vortex reads at gameplay distance.
             color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.55,
             roughnessMap: surface?.roughnessMap,
-            emissive: 0x5a4fd0, emissiveMap: surface?.map, emissiveIntensity: 0.72,
+            emissive: 0x5a4fd0, emissiveMap: surface?.map, emissiveIntensity: 0.62,
             roughness: 0.88, metalness: 0,
           }
         : celestialKind === 'star'
@@ -4478,7 +4564,7 @@ export default function KnowledgeGraph3D({
           ? {
               color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.95,
               roughnessMap: surface?.roughnessMap,
-              emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.78, roughness: 0.95, metalness: 0,
+              emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.55, roughness: 0.95, metalness: 0,
             }
           : celestialKind === 'moon'
             ? {
@@ -4490,19 +4576,19 @@ export default function KnowledgeGraph3D({
                 // instead of a matte chalk finish.
                 color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 1.1,
                 roughnessMap: surface?.roughnessMap,
-                emissive: moonEmissiveColor, emissiveMap: surface?.map, emissiveIntensity: 0.68, roughness: 0.45, metalness: 0,
+                emissive: moonEmissiveColor, emissiveMap: surface?.map, emissiveIntensity: 0.47, roughness: 0.45, metalness: 0,
               }
             : celestialKind === 'gas'
               ? {
                   color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.5,
                   roughnessMap: surface?.roughnessMap,
-                  emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.8, roughness: 0.85, metalness: 0,
+                  emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.58, roughness: 0.85, metalness: 0,
                 }
               : celestialKind === 'ice'
                 ? {
                     color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.65,
                     roughnessMap: surface?.roughnessMap,
-                    emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.72, roughness: 0.55, metalness: 0,
+                    emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.5, roughness: 0.55, metalness: 0,
                   }
                 : {
                     color: nodeColor, emissive: nodeColor,
@@ -4557,7 +4643,11 @@ export default function KnowledgeGraph3D({
             // label sits. Its centre is also pushed higher (direction
             // above) so the bright pool and its circular edge rest
             // toward the upper limb instead of crossing the text band.
-            float nodeCenterDip = 1.0 - 0.62 * smoothstep( 0.7, 0.97, max( dot( nodeSurfaceNormal, nodeViewDirection ), 0.0 ) );
+            // Layer contract (docs/layer-contract.md): the dip is FULL
+            // (1.0) - inside the label band the light layer is zero by
+            // construction, not merely dimmed, so no future reskin can
+            // wash the text by retuning this pool.
+            float nodeCenterDip = 1.0 - 1.0 * smoothstep( 0.7, 0.97, max( dot( nodeSurfaceNormal, nodeViewDirection ), 0.0 ) );
             float nodeGlassReflection = nodeReflectionMask * nodeViewResponse * nodeCenterDip;
             vec3 nodeReflectionTint = vec3( 0.86, 0.94, 1.0 );
             outgoingLight += nodeReflectionTint * nodeGlassReflection * ${reflectionStrength.toFixed(3)};
@@ -4584,7 +4674,9 @@ export default function KnowledgeGraph3D({
       // core-effects loop; all mote motion is shader-side).
       const bodyDust = createBodyDust(
         nodeRadius,
-        nodeColor,
+        // Theme presets may warm/cool the dust hue (body-layer
+        // retint); identity for the default preset.
+        shiftColorHue(new THREE.Color(nodeColor), getActiveCelestialTheme().dustHueShift).getHex(),
         `${node.id}:dust`,
         (material) => graphDustMaterialsRef.current.push(material),
         (geometry) => graphDustGeometriesRef.current.push(geometry),
@@ -4712,7 +4804,7 @@ export default function KnowledgeGraph3D({
           new THREE.MeshStandardMaterial({
             color: 0xffffff, map: surface?.map, bumpMap: surface?.bumpMap, bumpScale: 0.75,
             roughnessMap: surface?.roughnessMap,
-            emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.5,
+            emissive: nodeColor, emissiveMap: surface?.map, emissiveIntensity: 0.42,
             roughness: 1, metalness: 0, transparent: false, opacity: 1, fog: false,
           }),
         )
@@ -4825,9 +4917,12 @@ export default function KnowledgeGraph3D({
         // their labels - the "block that covers the text" on device.
         // Now: a modest halo shell hugging the body, a soft flare at
         // body scale, and ONE thin ring sitting on the silhouette.
-        const halo = new THREE.Mesh(new THREE.SphereGeometry(nodeRadius * 1.3, 28, 18), makeHaloMaterial(color, 0.18))
+        // Contract shell (makeHaloShellMaterial): rim-only fresnel,
+        // so the selection glow can never become a filled plate over
+        // a neighbour's label. baseOpacity drives the rim peak.
+        const halo = new THREE.Mesh(new THREE.SphereGeometry(nodeRadius * 1.3, 28, 18), makeHaloShellMaterial(color, 0.5))
         halo.position.copy(mesh.position)
-        halo.userData = { nodeId: node.id, baseOpacity: 0.17, baseScale: 1, scaleRange: 0.05, speed: 0.75, fade: 0.25 }
+        halo.userData = { nodeId: node.id, baseOpacity: 0.5, baseScale: 1, scaleRange: 0.05, speed: 0.75, fade: 0.25 }
         selectedEffectsRef.current.push(halo)
         group.add(halo)
         const wakeFlare = new THREE.Sprite(new THREE.SpriteMaterial({
@@ -4860,7 +4955,13 @@ export default function KnowledgeGraph3D({
         selectedEffectsRef.current.push(ring)
         group.add(ring)
       } else if (selectedId && relatedIds.has(node.id)) {
-        const relatedHalo = new THREE.Mesh(new THREE.SphereGeometry(isCluster ? 0.96 : hasContent ? 0.72 : 0.56, 18, 12), makeHaloMaterial(typeColors[node.type], 0.14))
+        // Contract shell at a PROPORTIONAL radius: the fixed 0.56 /
+        // 0.72 / 0.96 world radii were the isolated culprit - a small
+        // node wore a translucent plate 1.6x its own diameter, and the
+        // plate washed any label it drifted behind. Rim-only fresnel
+        // at 1.45x the body keeps the "related" read as a soft limb
+        // ring and contributes ~0 across every label band.
+        const relatedHalo = new THREE.Mesh(new THREE.SphereGeometry(nodeRadius * 1.3, 24, 16), makeHaloShellMaterial(typeColors[node.type], 0.5))
         relatedHalo.position.copy(mesh.position)
         relatedHalo.userData = { nodeId: node.id }
         relatedHalosRef.current.push(relatedHalo)
@@ -5719,14 +5820,22 @@ export default function KnowledgeGraph3D({
       // Kind-aware idle floors (brightness pass): the old flat values
       // (0.6 / 0.72 / 0.38 regardless of body type) flattened the whole
       // graph to one dim level. Stars now sit clearly above worlds,
-      // worlds above moons, moons above ice shards.
+      // worlds above moons, moons above ice shards. SKIN pass: the
+      // world floors came DOWN a step again (planet .72->.55, gas
+      // .74->.58, moon .60->.47, ice .62->.50, void .72->.62) - at the
+      // brightness-pass levels the light-independent emissive term
+      // swamped the diffuse + bump terms and every world read as a
+      // smooth billiard ball; the albedo contrast restored in the
+      // painter plus a smaller emissive share lets the terrain shade
+      // again. Palette lightness itself is untouched, and stars keep
+      // their high floors (they ARE light sources).
       const idleEmissive = id === SUMMON_NODE_ID
         ? 0.85
         : isClusterNode(node)
           ? 1.0
           : isVoidNode(node)
-            ? 0.72
-            : { star: 0.9, planet: 0.72, gas: 0.74, moon: 0.6, ice: 0.62, void: 0.72 }[nodeCelestialKind(node.type)] ?? 0.5
+            ? 0.62
+            : { star: 0.9, planet: 0.55, gas: 0.58, moon: 0.47, ice: 0.5, void: 0.62 }[nodeCelestialKind(node.type)] ?? 0.5
       mat.emissiveIntensity = active ? 1.55 : related.has(id) ? (hasContent ? 0.82 : 0.66) : selectedId ? 0.05 : idleEmissive
       const baseVisualScale = active ? MAX_NODE_VISUAL_SCALE : related.has(id) ? (hasContent ? 1.25 : 1.16) : 1
       mesh.userData.baseVisualScale = baseVisualScale
