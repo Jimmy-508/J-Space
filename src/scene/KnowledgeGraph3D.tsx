@@ -4650,93 +4650,12 @@ export default function KnowledgeGraph3D({
     graphDustMaterialsRef.current = []
     labelSpritesRef.current = []
     relatedHalosRef.current = []
-    const blackHoleNode = data.nodes.find(isBlackHoleNode)
-    const blackHoleCenter = blackHoleNode ? layout.get(blackHoleNode.id) : undefined
-    const relatedIds = getRelatedIds(data, selectedId)
-    data.links.forEach((link) => {
-      const source = layout.get(link.source)
-      const target = layout.get(link.target)
-      if (!source || !target) return
-      const related = selectedId && (link.source === selectedId || link.target === selectedId)
-      if (!related) return
-      const start = link.source === selectedId ? source : target
-      const end = link.source === selectedId ? target : source
-      const curve = createBlackHoleLinkCurve(start, end, blackHoleCenter)
-      const points = curve.getPoints(34)
-      const geometry = new THREE.BufferGeometry().setFromPoints(points)
-      if (blackHoleCenter && blackHoleEffectFlags.enableBlackHoleFade) {
-        const colors = new Float32Array(points.length * 3)
-        const lineColor = new THREE.Color(0xaed2ff)
-        points.forEach((point, index) => {
-          const fade = getBlackHoleFade(point, blackHoleCenter)
-          colors.set([lineColor.r * fade, lineColor.g * fade, lineColor.b * fade], index * 3)
-        })
-        geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
-      }
-      const materialLine = new THREE.LineBasicMaterial({
-        color: 0xaed2ff,
-        vertexColors: !!(blackHoleCenter && blackHoleEffectFlags.enableBlackHoleFade),
-        transparent: true,
-        opacity: 0,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      })
-      const line = new THREE.Line(geometry, materialLine)
-      line.geometry.setDrawRange(0, 2)
-      line.userData = {
-        baseOpacity: 0.48,
-        createdAt: performance.now() * 0.001,
-        drawRange: true,
-        pointCount: points.length,
-        blackHoleCenter,
-      }
-      linkObjectsRef.current.push(line)
-      group.add(line)
-      const glow = new THREE.Mesh(
-        new THREE.TubeGeometry(curve, 22, 0.034, 8, false),
-        new THREE.MeshBasicMaterial({
-          color: 0x9ec8ff,
-          transparent: true,
-          opacity: 0,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        }),
-      )
-      glow.userData = {
-        baseOpacity: 0.22,
-        createdAt: line.userData.createdAt,
-      }
-      linkObjectsRef.current.push(glow)
-      group.add(glow)
-      const dots = [0.09, 0.052].map((radius, dotIndex) => {
-        const dot = new THREE.Mesh(
-          new THREE.SphereGeometry(radius, 10, 8),
-          new THREE.MeshBasicMaterial({
-            color: dotIndex === 0 ? 0xf2f8ff : 0xbad8ff,
-            transparent: true,
-            opacity: 0,
-            blending: THREE.AdditiveBlending,
-            depthWrite: false,
-          }),
-        )
-        dot.visible = false
-        group.add(dot)
-        return dot
-      })
-      const carrier = new THREE.Object3D()
-      carrier.userData = {
-        baseOpacity: 0,
-        createdAt: line.userData.createdAt,
-        curve,
-        blackHoleCenter,
-        energyDots: dots,
-        energyOffset: Math.random() * 0.16,
-      }
-      linkObjectsRef.current.push(carrier)
-      group.add(carrier)
-    })
-    // Prune cached surfaces for nodes that left the graph.
-    const aliveSurfaceKeys = new Set(data.nodes.map((node) => `${node.id}:${node.type}`))
+    // Prune cached surfaces for nodes that left the graph. The cache
+    // key carries the theme id (see getNodeCelestialSurface) - the
+    // alive set must use the SAME key format or every cached surface
+    // is judged dead and repainted on every rebuild.
+    const aliveThemeId = getActiveCelestialTheme().id
+    const aliveSurfaceKeys = new Set(data.nodes.map((node) => `${aliveThemeId}:${node.id}:${node.type}`))
     nodeSurfaceCacheRef.current.forEach((surface, key) => {
       if (!aliveSurfaceKeys.has(key)) {
         surface.map.dispose()
@@ -4974,9 +4893,9 @@ export default function KnowledgeGraph3D({
           group.add(ring)
         }
         const flare = new THREE.Sprite(new THREE.SpriteMaterial({
-          map: selectedId === node.id ? softDiscTexture : starFlareTexture,
+          map: starFlareTexture,
           color: typeColors[node.type],
-          opacity: selectedId ? 0.12 : 0.16,
+          opacity: 0.16,
           transparent: true,
           blending: THREE.AdditiveBlending,
           depthWrite: false,
@@ -4986,7 +4905,7 @@ export default function KnowledgeGraph3D({
         // falls off softly) instead of the old fixed 1.02-unit disc that
         // dwarfed small bodies and read as a stamped halo.
         flare.scale.setScalar(nodeRadius * 2.3)
-        flare.userData = { nodeId: node.id, markerKind: 'content-flare', baseOpacity: selectedId ? 0.07 : 0.09, opacityRange: 0.04, baseScale: nodeRadius * 2.3, scaleRange: nodeRadius * 0.16, faceCamera: true }
+        flare.userData = { nodeId: node.id, markerKind: 'content-flare', baseOpacity: 0.09, opacityRange: 0.04, baseScale: nodeRadius * 2.3, scaleRange: nodeRadius * 0.16, faceCamera: true }
         contentMarkersRef.current.push(flare)
         group.add(flare)
       } else if (isCluster) {
@@ -5152,7 +5071,165 @@ export default function KnowledgeGraph3D({
           group.add(summonRing)
         })
       }
-      if (selectedId && node.id === selectedId) {
+      const label = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: createNodeLabelTexture(node.title),
+        transparent: true,
+        opacity: 0,
+        depthTest: true,
+        depthWrite: false,
+      }))
+      label.position.copy(mesh.position)
+      label.renderOrder = 44
+      const labelWidth = nodeRadius * (isCluster ? 2.55 : 2.22)
+      const labelHeight = nodeRadius * (isCluster ? 1.26 : 1.08)
+      label.scale.set(labelWidth, labelHeight, 1)
+      label.visible = false
+      label.userData = {
+        nodeId: node.id,
+        nodeRadius,
+        isCluster,
+        baseWidth: labelWidth,
+        baseHeight: labelHeight,
+        nodeMesh: mesh,
+        anchorPosition: mesh.position.clone(),
+      }
+      labelSpritesRef.current.push(label)
+      group.add(label)
+    })
+    nodeMeshArrayRef.current = [...nodeMeshesRef.current.values()]
+  }, [data, layout, softDiscTexture, gasGiantRingTexture])
+
+  // Selection layer: everything that depends on selectedId lives
+  // here, NOT in the structure build above. The structure (bodies,
+  // surfaces, labels, dust, markers) is selection-independent and
+  // builds once per data/layout change; a selection change used to
+  // re-run that whole build (seconds of JS per click). This effect
+  // only tears down and rebuilds the small selection-owned set:
+  // related link highlights, the selected node's halo / wake flare /
+  // ring, related halos, and the content-flare texture swap. It is
+  // declared after the structure effect so a data change rebuilds the
+  // structure first, then this layer re-applies on top.
+  useEffect(() => {
+    const group = groupRef.current
+    if (!group) return
+    const disposeObject = (object: THREE.Object3D) => {
+      group.remove(object)
+      if (!(object instanceof THREE.Sprite)) (object as THREE.Mesh).geometry?.dispose()
+      const material = (object as THREE.Mesh).material as THREE.Material | undefined
+      material?.dispose()
+    }
+    linkObjectsRef.current.forEach((object) => {
+      const dots = object.userData.energyDots as THREE.Mesh[] | undefined
+      dots?.forEach((dot) => disposeObject(dot))
+      disposeObject(object)
+    })
+    linkObjectsRef.current = []
+    selectedEffectsRef.current.forEach((object) => disposeObject(object))
+    selectedEffectsRef.current = []
+    relatedHalosRef.current.forEach((object) => disposeObject(object))
+    relatedHalosRef.current = []
+    // Content-flare texture: the selected node's flare wears the soft
+    // disc, every other node's the star flare (the structure build
+    // creates them all with the star flare; opacity is state-driven
+    // per frame by the loops, only the texture is selection-owned).
+    contentMarkersRef.current.forEach((object) => {
+      if (object.userData.markerKind !== 'content-flare') return
+      const material = (object as THREE.Sprite).material as THREE.SpriteMaterial
+      const target = selectedId && object.userData.nodeId === selectedId ? softDiscTexture : starFlareTexture
+      if (material.map !== target) material.map = target
+    })
+    if (!selectedId) return
+    const blackHoleNode = data.nodes.find(isBlackHoleNode)
+    const blackHoleCenter = blackHoleNode ? layout.get(blackHoleNode.id) : undefined
+    const relatedIds = getRelatedIds(data, selectedId)
+    data.links.forEach((link) => {
+      const source = layout.get(link.source)
+      const target = layout.get(link.target)
+      if (!source || !target) return
+      const related = selectedId && (link.source === selectedId || link.target === selectedId)
+      if (!related) return
+      const start = link.source === selectedId ? source : target
+      const end = link.source === selectedId ? target : source
+      const curve = createBlackHoleLinkCurve(start, end, blackHoleCenter)
+      const points = curve.getPoints(34)
+      const geometry = new THREE.BufferGeometry().setFromPoints(points)
+      if (blackHoleCenter && blackHoleEffectFlags.enableBlackHoleFade) {
+        const colors = new Float32Array(points.length * 3)
+        const lineColor = new THREE.Color(0xaed2ff)
+        points.forEach((point, index) => {
+          const fade = getBlackHoleFade(point, blackHoleCenter)
+          colors.set([lineColor.r * fade, lineColor.g * fade, lineColor.b * fade], index * 3)
+        })
+        geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+      }
+      const materialLine = new THREE.LineBasicMaterial({
+        color: 0xaed2ff,
+        vertexColors: !!(blackHoleCenter && blackHoleEffectFlags.enableBlackHoleFade),
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+      const line = new THREE.Line(geometry, materialLine)
+      line.geometry.setDrawRange(0, 2)
+      line.userData = {
+        baseOpacity: 0.48,
+        createdAt: performance.now() * 0.001,
+        drawRange: true,
+        pointCount: points.length,
+        blackHoleCenter,
+      }
+      linkObjectsRef.current.push(line)
+      group.add(line)
+      const glow = new THREE.Mesh(
+        new THREE.TubeGeometry(curve, 22, 0.034, 8, false),
+        new THREE.MeshBasicMaterial({
+          color: 0x9ec8ff,
+          transparent: true,
+          opacity: 0,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        }),
+      )
+      glow.userData = {
+        baseOpacity: 0.22,
+        createdAt: line.userData.createdAt,
+      }
+      linkObjectsRef.current.push(glow)
+      group.add(glow)
+      const dots = [0.09, 0.052].map((radius, dotIndex) => {
+        const dot = new THREE.Mesh(
+          new THREE.SphereGeometry(radius, 10, 8),
+          new THREE.MeshBasicMaterial({
+            color: dotIndex === 0 ? 0xf2f8ff : 0xbad8ff,
+            transparent: true,
+            opacity: 0,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+          }),
+        )
+        dot.visible = false
+        group.add(dot)
+        return dot
+      })
+      const carrier = new THREE.Object3D()
+      carrier.userData = {
+        baseOpacity: 0,
+        createdAt: line.userData.createdAt,
+        curve,
+        blackHoleCenter,
+        energyDots: dots,
+        energyOffset: Math.random() * 0.16,
+      }
+      linkObjectsRef.current.push(carrier)
+      group.add(carrier)
+    })
+    data.nodes.forEach((node) => {
+      if (node.id !== selectedId && !relatedIds.has(node.id)) return
+      const mesh = nodeMeshesRef.current.get(node.id)
+      if (!mesh) return
+      const nodeRadius = getKnowledgeNodeRadius(node)
+      if (node.id === selectedId) {
         const color = getNodeColor(node)
         // Selection feedback, sized RELATIVE to the node body. The old
         // set used absolute radii (a 1.02 halo sphere and two rings at
@@ -5199,7 +5276,7 @@ export default function KnowledgeGraph3D({
         }
         selectedEffectsRef.current.push(ring)
         group.add(ring)
-      } else if (selectedId && relatedIds.has(node.id)) {
+      } else {
         // Contract shell at a PROPORTIONAL radius: the fixed 0.56 /
         // 0.72 / 0.96 world radii were the isolated culprit - a small
         // node wore a translucent plate 1.6x its own diameter, and the
@@ -5212,33 +5289,8 @@ export default function KnowledgeGraph3D({
         relatedHalosRef.current.push(relatedHalo)
         group.add(relatedHalo)
       }
-      const label = new THREE.Sprite(new THREE.SpriteMaterial({
-        map: createNodeLabelTexture(node.title),
-        transparent: true,
-        opacity: 0,
-        depthTest: true,
-        depthWrite: false,
-      }))
-      label.position.copy(mesh.position)
-      label.renderOrder = 44
-      const labelWidth = nodeRadius * (isCluster ? 2.55 : 2.22)
-      const labelHeight = nodeRadius * (isCluster ? 1.26 : 1.08)
-      label.scale.set(labelWidth, labelHeight, 1)
-      label.visible = false
-      label.userData = {
-        nodeId: node.id,
-        nodeRadius,
-        isCluster,
-        baseWidth: labelWidth,
-        baseHeight: labelHeight,
-        nodeMesh: mesh,
-        anchorPosition: mesh.position.clone(),
-      }
-      labelSpritesRef.current.push(label)
-      group.add(label)
     })
-    nodeMeshArrayRef.current = [...nodeMeshesRef.current.values()]
-  }, [data, layout, selectedId, softDiscTexture, gasGiantRingTexture])
+  }, [data, layout, selectedId, softDiscTexture, starFlareTexture])
 
   type SummonStarStateFlags = {
     resolved: boolean
