@@ -4633,6 +4633,34 @@ export default function KnowledgeGraph3D({
                 summonLabelDirection.applyQuaternion(summonLabelParentInverseQuaternion)
               }
               child.position.copy(summonLabelDirection).multiplyScalar(starSize * 1.12 + 0.02)
+              // Own-body depth guard - the same guarantee the main-graph
+              // labels got in 14d8890, which this branch never received:
+              // it copied the 1.12R anchor but not the guard, so off-axis
+              // the sprite plane (perpendicular to the camera FORWARD
+              // axis) tilts back across the star's front hemisphere and
+              // the depth test carves a circular bite out of the numeral
+              // - the summon screen's own 'ghost block' (reproduced in
+              // qa-labelbite/: an edge star's '40' lost the right half of
+              // its 0 while a near-centre '37' stayed whole). Pull the
+              // anchor toward the camera along its own ray - screen
+              // position unchanged - until the whole sprite plane is
+              // nearer than the body's nearest view depth, so a star's
+              // OWN body can never cull its number at any angle or
+              // distance. Nearer NEIGHBOUR stars still occlude:
+              // cross-star occlusion is untouched (depthTest stays on).
+              child.updateWorldMatrix(true, false)
+              labelAnchorWorld.setFromMatrixPosition(child.matrixWorld)
+              camera.getWorldDirection(labelCamForward)
+              labelRay.copy(labelAnchorWorld).sub(camera.position)
+              const summonLabelViewDepth = labelRay.dot(labelCamForward)
+              const starViewDepth = labelRay.copy(summonLabelWorld).sub(camera.position).dot(labelCamForward)
+              const starWorldRadius = starSize * object.getWorldScale(labelWorldScale).x
+              const maxSummonLabelDepth = starViewDepth - starWorldRadius - 0.03
+              if (maxSummonLabelDepth > 0 && summonLabelViewDepth > maxSummonLabelDepth) {
+                labelRay.copy(labelAnchorWorld).sub(camera.position)
+                labelAnchorWorld.copy(camera.position).addScaledVector(labelRay, maxSummonLabelDepth / summonLabelViewDepth)
+                child.position.copy(object.worldToLocal(labelAnchorWorld))
+              }
               const labelDepth = THREE.MathUtils.clamp((camera.position.distanceTo(summonLabelWorld) - 10) / 54, 0, 1)
               const labelDepthScale = THREE.MathUtils.lerp(1.04, 0.88, labelDepth)
               child.scale.set((child.userData.baseWidth ?? 0.92) * labelDepthScale, (child.userData.baseHeight ?? 0.46) * labelDepthScale, 1)
