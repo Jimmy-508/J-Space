@@ -1880,6 +1880,14 @@ button:disabled {
   font-size: 1.1rem;
 }
 
+.settings-version {
+  text-align: center;
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  color: rgba(214, 228, 255, 0.45);
+  user-select: none;
+}
+
 .nebula-settings {
   display: grid;
   gap: 0.56rem;

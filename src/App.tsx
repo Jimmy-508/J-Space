@@ -1610,6 +1610,7 @@ export default function App() {
             </div>
             <small>{settings.backgroundMusicName ? `目前：${settings.backgroundMusicName}` : '尚未匯入背景音樂'}</small>
           </div>
+          <div className="settings-version">© Designed by Jimmy Lin · v{__BUILD_ID__}</div>
         </section>
       ) : null}
       <SummonControls
