@@ -18,14 +18,20 @@ import {
 
 type SelectionSource = 'touch' | 'mouse' | 'pointerGesture' | 'search'
 
-// Live state of the pointer-summoned black hole's absorbing beat,
+// Live state of the pointer-summoned black hole's energy flow,
 // written by the scene into a shared ref every frame so App can draw
 // the star -> hole energy flow (the gesture path's plasma stream) over
-// the canvas while the hole drains the star in place.
+// the canvas. The stream starts the moment the pointer goes down:
+// `power` ramps with the charge grip through the charging beat and
+// continues seamlessly into the absorbing beat's `drain`, while
+// `flowTime` is one continuous stream clock across both beats, so
+// the flow never restarts or jumps at the release seam.
 export type SummonTouchDrain = {
   starPoint: { x: number; y: number }
   holePoint: { x: number; y: number }
   drain: number
+  power: number
+  flowTime: number
 }
 
 type Props = {
@@ -2521,6 +2527,13 @@ export default function KnowledgeGraph3D({
   const appModeRef = useRef(appMode)
   const summonStageRef = useRef(summonStage)
   const selectedSummonStarIdRef = useRef<string | undefined>(selectedSummonStarId)
+  // The star the camera is still parked on after its selection ended
+  // (a draw resolving it, a deselect, a blank-tap clear): the focus
+  // flight parked the camera on it and nothing flew it home, so a
+  // zoom-out from here should take the same blurred flight back to
+  // the field as a zoom-out from a live selection - not the plain
+  // z-dolly the unselected field gets, which reads as a cut.
+  const summonParkedStarIdRef = useRef<string | undefined>(undefined)
   const selectedSummonRippleIdRef = useRef<string | undefined>(undefined)
   const armedSummonStarIdRef = useRef<string | undefined>(armedSummonStarId)
   const holdingSummonStarIdRef = useRef<string | undefined>(holdingSummonStarId)
@@ -2766,7 +2779,15 @@ export default function KnowledgeGraph3D({
     }
     appModeRef.current = appMode
     summonStageRef.current = summonStage
+    const previousSelectedSummonStarId = selectedSummonStarIdRef.current
     selectedSummonStarIdRef.current = selectedSummonStarId
+    if (appMode !== 'summon' || summonStage !== 'drawing') {
+      summonParkedStarIdRef.current = undefined
+    } else if (selectedSummonStarId) {
+      summonParkedStarIdRef.current = undefined
+    } else if (previousSelectedSummonStarId) {
+      summonParkedStarIdRef.current = previousSelectedSummonStarId
+    }
     armedSummonStarIdRef.current = armedSummonStarId
     holdingSummonStarIdRef.current = holdingSummonStarId
     summonBlackHoleOcclusionsRef.current = summonBlackHoleOcclusions
@@ -3080,6 +3101,11 @@ export default function KnowledgeGraph3D({
     const TOUCH_ABSORB_DRAIN_SECONDS = 0.5
     const TOUCH_ABSORB_COLLAPSE_SECONDS = 0.6
     const TOUCH_HOLE_END_GRACE_SECONDS = 0.3
+    // The energy stream starts on pointer-down, not on release: the
+    // charge builds it to this share of full power (grip-driven), and
+    // the absorbing beat then continues from there to full - one
+    // continuous power curve and flow clock, no restart at release.
+    const TOUCH_CHARGE_FLOW_POWER = 0.55
     type TouchBlackHole = {
       summonId: string
       point: { x: number; y: number }
@@ -3088,6 +3114,9 @@ export default function KnowledgeGraph3D({
       phaseStartedAt: number
       endedAt?: number
       grip: number
+      flowTime: number
+      flowUpdatedAt: number
+      powerAtRelease: number
     }
     let touchBlackHole: TouchBlackHole | undefined
     const pickTouchBlackHoleSpot = (starId: string) => {
@@ -3133,6 +3162,36 @@ export default function KnowledgeGraph3D({
     }
     const isSummonStarResolved = (id: string) =>
       summonEffectsRef.current.some((object) => object.userData.id === id && object.userData.resolved === true)
+    // Publishes the live energy-flow state so App can draw the star ->
+    // hole stream (the gesture path's plasma stream) over the canvas:
+    // sourced at the star's surface, funnelled into the hole. Runs
+    // from the first charging frame - the press itself starts the
+    // flow - and through the absorbing beat.
+    const publishTouchFlow = (hole: TouchBlackHole, power: number, drain: number) => {
+      const sink = summonTouchDrainSinkRef.current
+      if (!sink) return
+      // Before release the star lives in the summon map; on release it
+      // resolves and its mesh moves to the resolved map - same
+      // fallback the return-flight uses.
+      const mesh = resolvedSummonMeshesRef.current.get(hole.summonId) ?? summonMeshesRef.current.get(hole.summonId)
+      if (!mesh) return
+      const projected = mesh.getWorldPosition(touchDrainScratch).project(camera)
+      sink.current = {
+        starPoint: {
+          x: (projected.x * 0.5 + 0.5) * renderer.domElement.clientWidth,
+          y: (-projected.y * 0.5 + 0.5) * renderer.domElement.clientHeight,
+        },
+        holePoint: hole.point,
+        drain,
+        power,
+        flowTime: hole.flowTime,
+      }
+    }
+    const advanceTouchFlow = (hole: TouchBlackHole, time: number, rate: number) => {
+      const dt = THREE.MathUtils.clamp(time - hole.flowUpdatedAt, 0, 0.1)
+      hole.flowUpdatedAt = time
+      hole.flowTime += dt * rate
+    }
     // Advances the touch hole and returns this frame's occlusion for
     // it (undefined once the hole has fully collapsed shut).
     const updateTouchBlackHole = (time: number) => {
@@ -3148,6 +3207,9 @@ export default function KnowledgeGraph3D({
           phase: 'charging',
           phaseStartedAt: time,
           grip: 0,
+          flowTime: 0,
+          flowUpdatedAt: time,
+          powerAtRelease: 0,
         }
         summonCallbacksRef.current.onSummonBlackHoleOriginChange?.({ ...picked.point })
       }
@@ -3162,6 +3224,11 @@ export default function KnowledgeGraph3D({
         if (stillHolding) {
           hole.endedAt = undefined
           hole.grip = THREE.MathUtils.clamp((time - pointerHold.startedAt) / (SUMMON_CHARGE_VISUAL_MS / 1000), 0, 1)
+          // Energy starts flowing the moment the pointer goes down:
+          // the stream clock runs and its power ramps with the grip,
+          // exactly the fist path's hold-driven stream.
+          advanceTouchFlow(hole, time, 1.1 + hole.grip * 1.4)
+          publishTouchFlow(hole, hole.grip * TOUCH_CHARGE_FLOW_POWER, 0)
         } else {
           // The pointer went up: either the draw triggered (the star
           // flips to resolved a React beat later - wait a grace beat
@@ -3171,8 +3238,12 @@ export default function KnowledgeGraph3D({
           if (isSummonStarResolved(hole.summonId)) {
             hole.phase = 'absorbing'
             hole.phaseStartedAt = time
+            hole.flowUpdatedAt = time
+            hole.powerAtRelease = hole.grip * TOUCH_CHARGE_FLOW_POWER
           } else if (time - hole.endedAt > TOUCH_HOLE_END_GRACE_SECONDS) {
             summonCallbacksRef.current.onSummonBlackHoleOriginChange?.(undefined)
+            const sink = summonTouchDrainSinkRef.current
+            if (sink) sink.current = undefined
             touchBlackHole = undefined
             return undefined
           }
@@ -3186,30 +3257,12 @@ export default function KnowledgeGraph3D({
           hole.phase = 'collapsing'
           hole.phaseStartedAt = time
         } else {
-          // Publish the live drain so App can draw the star -> hole
-          // energy flow for this beat: the gesture path's plasma
-          // stream, sourced at the star's surface and funnelled into
-          // the hole, with the drain progress as its power. Without
-          // this the star only stretches (tidal pull) while the hole's
-          // own ambient inflow spins - nothing reads as the STAR's
-          // energy leaving it.
-          const sink = summonTouchDrainSinkRef.current
-          if (sink) {
-            // The star resolved on release, which moves its mesh to
-            // the resolved map - same fallback the return-flight uses.
-            const mesh = resolvedSummonMeshesRef.current.get(hole.summonId) ?? summonMeshesRef.current.get(hole.summonId)
-            if (mesh) {
-              const projected = mesh.getWorldPosition(touchDrainScratch).project(camera)
-              sink.current = {
-                starPoint: {
-                  x: (projected.x * 0.5 + 0.5) * renderer.domElement.clientWidth,
-                  y: (-projected.y * 0.5 + 0.5) * renderer.domElement.clientHeight,
-                },
-                holePoint: hole.point,
-                drain,
-              }
-            }
-          }
+          // The stream continues seamlessly from the charge: same
+          // clock (now at the absorbing rate that maps the old
+          // drain * 1.5 sweep), power continuing from the release
+          // value up to full as the drain completes.
+          advanceTouchFlow(hole, time, 3)
+          publishTouchFlow(hole, hole.powerAtRelease + (1 - hole.powerAtRelease) * drain, drain)
           return { point: hole.point, scale: hole.scale * (1 + drain * 0.12), grip: hole.grip }
         }
       }
@@ -3818,6 +3871,8 @@ export default function KnowledgeGraph3D({
             } else if (activeGesture.activeGesture === 'zoomIn' && zoomStep > 0.08) {
               moveSelectedSummonFocusCloser(camera, zoomStep)
             }
+          } else if (summonActive && summonParkedStarIdRef.current && activeGesture.activeGesture === 'zoomOut' && zoomStep < -0.08) {
+            startSummonZoomOutTransition()
           } else if (appModeRef.current === 'universe' && focusIdRef.current) {
             if (activeGesture.activeGesture === 'zoomOut' && zoomStep < -0.08) {
               startUniverseZoomOutTransition()
@@ -6474,6 +6529,7 @@ export default function KnowledgeGraph3D({
     const camera = cameraRef.current
     const summonGroup = summonGroupRef.current
     if (!camera || !summonGroup || focusTransitionRef.current || viewResetRef.current) return
+    summonParkedStarIdRef.current = undefined
     const travelDistance = cameraTargetRef.current.distanceTo(DEFAULT_CAMERA_TARGET) + camera.position.distanceTo(DEFAULT_CAMERA_POSITION)
     focusTransitionRef.current = {
       startedAt: performance.now(),
@@ -6973,7 +7029,7 @@ export default function KnowledgeGraph3D({
               viewer.setScale(touchRef.current.startViewerScale * (distance / Math.max(1, touchRef.current.startDistance)))
             } else {
               const scale = touchRef.current.startDistance / Math.max(1, distance)
-              if (appModeRef.current === 'summon' && selectedSummonStarIdRef.current && scale > 1.04) {
+              if (appModeRef.current === 'summon' && (selectedSummonStarIdRef.current || summonParkedStarIdRef.current) && scale > 1.04) {
                 startSummonZoomOutTransition()
               } else if (appModeRef.current === 'summon' && selectedSummonStarIdRef.current && scale < 1) {
                 const startFocusDistance = touchRef.current.startCameraPosition.distanceTo(touchRef.current.startTarget)
@@ -7026,7 +7082,7 @@ export default function KnowledgeGraph3D({
         if (viewer?.ready) {
           viewer.zoomBy(Math.exp(-event.deltaY * 0.0015))
         } else {
-          if (appModeRef.current === 'summon' && selectedSummonStarIdRef.current && event.deltaY > 0) {
+          if (appModeRef.current === 'summon' && (selectedSummonStarIdRef.current || summonParkedStarIdRef.current) && event.deltaY > 0) {
             startSummonZoomOutTransition()
           } else if (appModeRef.current === 'summon' && selectedSummonStarIdRef.current && event.deltaY < 0) {
             moveSelectedSummonFocusCloser(cameraRef.current, -event.deltaY * 0.025)

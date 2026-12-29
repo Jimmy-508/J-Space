@@ -248,16 +248,17 @@ export function SummonPlasmaFlow({
 )
 }
 
-// Touch/mouse absorbing overlay: while the pointer-summoned black
-// hole drains its star, the scene publishes the live drain state to a
-// shared ref every frame; this layer replays the gesture path's
-// plasma stream (SummonPlasmaFlow) between the star and the hole for
-// the whole absorbing beat, driven by the drain progress - so the
-// star's energy is seen leaving the star and funnelling into the
-// hole, not just the hole's own ambient inflow. flowTime compresses
-// the gesture stream's clock into the 0.5s beat (drain 0..1 maps to
-// flowTime 0..1.5) so the sparks visibly traverse star -> hole before
-// the hole collapses. Exported for the QA harness.
+// Touch/mouse energy-flow overlay: from the moment the pointer goes
+// down on a selected star, the scene publishes the live flow state to
+// a shared ref every frame; this layer replays the gesture path's
+// plasma stream (SummonPlasmaFlow) between the star and the hole -
+// through the whole charging beat (power ramping with the grip) and
+// seamlessly into the absorbing beat (power continuing to full) - so
+// the star's energy is seen leaving the star and funnelling into the
+// hole from the press itself, not just once the hole starts draining.
+// The scene owns one continuous flow clock across both beats, so the
+// stream never restarts at the release seam. Exported for the QA
+// harness.
 export function TouchDrainFlowOverlay({
   drainRef,
   viewportSize,
@@ -274,11 +275,19 @@ export function TouchDrainFlowOverlay({
         if (!value) return current === undefined ? current : undefined
         if (current
           && current.drain === value.drain
+          && current.power === value.power
+          && current.flowTime === value.flowTime
           && current.starPoint.x === value.starPoint.x
           && current.starPoint.y === value.starPoint.y
           && current.holePoint.x === value.holePoint.x
           && current.holePoint.y === value.holePoint.y) return current
-        return { starPoint: { ...value.starPoint }, holePoint: { ...value.holePoint }, drain: value.drain }
+        return {
+          starPoint: { ...value.starPoint },
+          holePoint: { ...value.holePoint },
+          drain: value.drain,
+          power: value.power,
+          flowTime: value.flowTime,
+        }
       })
       frame = window.requestAnimationFrame(tick)
     }
@@ -295,8 +304,8 @@ export function TouchDrainFlowOverlay({
       <SummonPlasmaFlow
         target={snapshot.starPoint}
         sink={snapshot.holePoint}
-        flowTime={snapshot.drain * 1.5}
-        power={snapshot.drain}
+        flowTime={snapshot.flowTime}
+        power={snapshot.power}
         flowId="touch"
         handIndex={0}
       />
