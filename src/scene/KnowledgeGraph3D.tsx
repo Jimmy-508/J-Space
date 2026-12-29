@@ -2287,6 +2287,16 @@ const createComet = (texture: THREE.Texture) => {
   return group
 }
 
+// Warp 轉場強度包絡：smoothstep 升起到 22% → 峰值平台 → 78% 起 smoothstep 落下。
+// 原本的 sin(π·p) 峰只有中間約 29% 的時間在 ≥0.9，看起來一閃而過；平台型在
+// 峰值上限與頭尾不變的前提下，把強段拉長到約 65%。星線與背景星場共用這個值。
+const warpPlateauEnvelope = (progress: number) => {
+  const p = THREE.MathUtils.clamp(progress, 0, 1)
+  const rise = THREE.MathUtils.smoothstep(p, 0, 0.22)
+  const fall = 1 - THREE.MathUtils.smoothstep(p, 0.78, 1)
+  return Math.min(rise, fall)
+}
+
 const createWarpStreaks = () => {
   const count = 220
   const positions = new Float32Array(count * 2 * 3)
@@ -3975,7 +3985,7 @@ export default function KnowledgeGraph3D({
         mount.classList.remove('is-warp-transitioning')
       }
       const warpProgress = warp.active ? THREE.MathUtils.clamp((nowMs - warp.startedAt) / transitionDuration, 0, 1) : 0
-      const warpPeak = warp.active ? Math.sin(warpProgress * Math.PI) : 0
+      const warpPeak = warp.active ? warpPlateauEnvelope(warpProgress) : 0
       const warpStreaks = warpStreaksRef.current
       if (warpStreaks) {
         warpStreaks.visible = warpPeak > 0.02

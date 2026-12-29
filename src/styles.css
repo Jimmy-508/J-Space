@@ -164,15 +164,25 @@ button:disabled {
     opacity: 1;
     transform: scale(1);
   }
-  38% {
-    filter: blur(1.4px) brightness(1.12);
+  11% {
+    filter: blur(1.2px) brightness(1.12);
     opacity: 0.96;
-    transform: scale(1.012);
+    transform: scale(1.013);
   }
-  62% {
+  22% {
     filter: blur(2.4px) brightness(1.24);
     opacity: 0.92;
     transform: scale(1.026);
+  }
+  78% {
+    filter: blur(2.4px) brightness(1.24);
+    opacity: 0.92;
+    transform: scale(1.026);
+  }
+  89% {
+    filter: blur(1.2px) brightness(1.12);
+    opacity: 0.96;
+    transform: scale(1.013);
   }
   100% {
     filter: blur(0) brightness(1);
@@ -691,11 +701,14 @@ button:disabled {
     opacity: 0;
     transform: scale(0.34) rotate(0deg);
   }
-  28% {
+  20% {
     opacity: 0.68;
   }
-  72% {
-    opacity: 0.5;
+  68% {
+    opacity: 0.68;
+  }
+  84% {
+    opacity: 0.42;
   }
   100% {
     opacity: 0;
@@ -708,10 +721,13 @@ button:disabled {
     opacity: 0;
     transform: scale(0.7);
   }
-  38% {
+  28% {
     opacity: 0.88;
   }
-  58% {
+  54% {
+    opacity: 0.88;
+  }
+  72% {
     opacity: 0.34;
   }
   100% {
