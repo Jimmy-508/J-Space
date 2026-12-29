@@ -1873,6 +1873,15 @@ button:disabled {
   background:
     radial-gradient(circle at 18% 0%, rgba(244, 210, 134, 0.12), transparent 32%),
     linear-gradient(180deg, rgba(8, 17, 36, 0.9), rgba(5, 10, 24, 0.82));
+  opacity: 0;
+  transform: translateX(calc(100% + 28px));
+  pointer-events: none;
+}
+
+.settings-panel.settings-panel-in {
+  opacity: 1;
+  transform: translateX(0);
+  pointer-events: auto;
 }
 
 .summon-active .settings-panel {

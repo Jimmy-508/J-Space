@@ -389,6 +389,8 @@ export default function App() {
   const [firestoreUploading, setFirestoreUploading] = useState(false)
   const [firestoreUploadMessage, setFirestoreUploadMessage] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsRendered, setSettingsRendered] = useState(false)
+  const [settingsShown, setSettingsShown] = useState(false)
   const [blockedExternalUrl, setBlockedExternalUrl] = useState<string>()
   const [customNebulaOpen, setCustomNebulaOpen] = useState(false)
   const [nodeHudExpanded, setNodeHudExpanded] = useState(false)
@@ -1127,6 +1129,31 @@ export default function App() {
     if (!settingsOpen) setCustomNebulaOpen(false)
   }, [settingsOpen])
 
+  // 設定面板進出滑動：開啟時先以畫面外狀態掛載、下一幀滑入；關閉時先滑出再卸載，
+  // 不再瞬間出現／消失。settingsVisible 統一所有開關情境（齒輪鈕、× 鈕、轉場期間隱藏）。
+  const settingsVisible = settingsOpen && !isTransitioning
+  useEffect(() => {
+    if (settingsVisible) {
+      setSettingsRendered(true)
+      return
+    }
+    setSettingsShown(false)
+    const timer = window.setTimeout(() => setSettingsRendered(false), 400)
+    return () => window.clearTimeout(timer)
+  }, [settingsVisible])
+
+  useEffect(() => {
+    if (!settingsRendered || !settingsVisible) return
+    let raf2 = 0
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => setSettingsShown(true))
+    })
+    return () => {
+      window.cancelAnimationFrame(raf1)
+      window.cancelAnimationFrame(raf2)
+    }
+  }, [settingsRendered, settingsVisible])
+
   useEffect(() => {
     if (!summonResultOverlay) return
     const timer = window.setTimeout(() => setSummonResultOverlay(undefined), 2850)
@@ -1471,9 +1498,9 @@ export default function App() {
           </button>
         </div>
       </header>
-      {settingsOpen && !isTransitioning ? (
+      {settingsRendered ? (
         <section
-          className="settings-panel"
+          className={`settings-panel ${settingsShown ? 'settings-panel-in' : 'settings-panel-out'}`}
           aria-label="設定面板"
           onPointerDownCapture={(event) => {
             if (!(event.target as HTMLElement).closest('.nebula-settings')) setCustomNebulaOpen(false)
