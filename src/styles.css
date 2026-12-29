@@ -2250,6 +2250,103 @@ small,
   transform: translateX(20px);
 }
 
+/* 兩段式進出：選取時標籤本體先從依附側（右側欄由右、底部欄由下）滑入＋淡入，
+   取消選取沿原路滑出再卸載；不再瞬間出現／消失。只動 opacity/transform，不跳版。 */
+.node-drawer.presence-anim {
+  transition: opacity 210ms ease, transform 230ms ease, width 320ms ease, max-height 320ms ease, filter 360ms ease;
+}
+
+.node-drawer.presence-anim.phase-leaving {
+  transition: opacity 160ms ease, transform 170ms ease, width 320ms ease, max-height 320ms ease, filter 360ms ease;
+}
+
+.node-drawer.phase-off {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.node-drawer.side-drawer.phase-off {
+  transform: translateX(calc(100% + 28px));
+}
+
+.node-drawer.bottom-drawer.phase-off {
+  transform: translateY(calc(100% + 28px));
+}
+
+/* 切換選取時標籤原地交叉換內容：舊標籤原地淡出、新標籤從依附側滑入淡入。 */
+.drawer-summary-text {
+  position: relative;
+}
+
+.drawer-label-layer {
+  display: grid;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.drawer-label-fading {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  animation: drawer-label-out-x 220ms ease both;
+}
+
+.drawer-label-current.is-swapping {
+  animation: drawer-label-in-x 220ms ease both;
+}
+
+.node-drawer.bottom-drawer .drawer-label-fading {
+  animation-name: drawer-label-out-y;
+}
+
+.node-drawer.bottom-drawer .drawer-label-current.is-swapping {
+  animation-name: drawer-label-in-y;
+}
+
+@keyframes drawer-label-in-x {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes drawer-label-out-x {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+}
+
+@keyframes drawer-label-in-y {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes drawer-label-out-y {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+}
+
 .drawer-content p {
   color: #cad8ee;
   line-height: 1.58;

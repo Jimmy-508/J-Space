@@ -57,6 +57,77 @@ export default function NodeHUD({
   const previousNodeIdRef = useRef(node?.id)
   const previousLayoutModeRef = useRef(layoutMode)
 
+  // 兩段式進出：選取時標籤先從依附側滑入＋淡入（第一段），點標籤才展開內容
+  // （第二段，沿用既有展開動畫）；取消選取沿原路滑出後才卸載。
+  // displayNode 讓退場期間仍渲染上一顆節點，不再瞬間消失。
+  const [displayNode, setDisplayNode] = useState<KnowledgeNode | undefined>(node)
+  const [phase, setPhase] = useState<'entering' | 'shown' | 'leaving'>(node ? 'entering' : 'shown')
+  const [fadingNode, setFadingNode] = useState<KnowledgeNode | undefined>()
+  const displayNodeRef = useRef(displayNode)
+  const phaseRef = useRef(phase)
+  const exitTimerRef = useRef<number | undefined>(undefined)
+  const labelTimerRef = useRef<number | undefined>(undefined)
+
+  useEffect(() => {
+    displayNodeRef.current = displayNode
+  }, [displayNode])
+
+  useEffect(() => {
+    phaseRef.current = phase
+  }, [phase])
+
+  useEffect(() => {
+    if (phase !== 'entering') return
+    let inner = 0
+    const outer = window.requestAnimationFrame(() => {
+      inner = window.requestAnimationFrame(() => setPhase('shown'))
+    })
+    return () => {
+      window.cancelAnimationFrame(outer)
+      window.cancelAnimationFrame(inner)
+    }
+  }, [phase])
+
+  useEffect(() => {
+    if (node) {
+      if (exitTimerRef.current !== undefined) {
+        window.clearTimeout(exitTimerRef.current)
+        exitTimerRef.current = undefined
+      }
+      const current = displayNodeRef.current
+      if (!current) {
+        setDisplayNode(node)
+        setPhase('entering')
+      } else if (current.id !== node.id) {
+        // 切換選取：標籤原地交叉換內容（舊淡出、新淡入），抽屜本體不消失重來。
+        if (phaseRef.current === 'shown' || phaseRef.current === 'leaving') {
+          setFadingNode(current)
+          if (labelTimerRef.current !== undefined) window.clearTimeout(labelTimerRef.current)
+          labelTimerRef.current = window.setTimeout(() => setFadingNode(undefined), 240)
+        }
+        setDisplayNode(node)
+        if (phaseRef.current === 'leaving') setPhase('shown')
+      } else if (phaseRef.current === 'leaving') {
+        setPhase('shown')
+      }
+    } else if (displayNodeRef.current) {
+      setPhase('leaving')
+      if (exitTimerRef.current !== undefined) window.clearTimeout(exitTimerRef.current)
+      exitTimerRef.current = window.setTimeout(() => {
+        exitTimerRef.current = undefined
+        setDisplayNode(undefined)
+      }, 200)
+    }
+  }, [node])
+
+  useEffect(
+    () => () => {
+      if (exitTimerRef.current !== undefined) window.clearTimeout(exitTimerRef.current)
+      if (labelTimerRef.current !== undefined) window.clearTimeout(labelTimerRef.current)
+    },
+    [],
+  )
+
   useEffect(() => {
     if (!glowKey) return
     setGlowActive(true)
@@ -89,47 +160,56 @@ export default function NodeHUD({
     if (nodeChanged || layoutChanged) onExpandedChange(false)
   }, [node?.id, layoutMode, onExpandedChange])
 
-  if (!node) return null
+  if (!displayNode) return null
 
-  const relations = data.links.filter((link) => link.source === node.id || link.target === node.id)
+  const viewNode = displayNode
+  const relations = data.links.filter((link) => link.source === viewNode.id || link.target === viewNode.id)
   const getNode = (id: string) => data.nodes.find((item) => item.id === id)
   const getTitle = (id: string) => getNode(id)?.title ?? id
 
   return (
     <aside
       data-gesture-block-3d="true"
-      className={`node-drawer ${expanded ? 'expanded' : 'collapsed'} ${layoutMode === 'side' ? 'side-drawer' : 'bottom-drawer'} ${hasActionBar ? 'with-action-bar' : 'without-action-bar'} ${glowActive ? 'journey-glow' : ''}`}
+      className={`node-drawer presence-anim ${phase !== 'shown' ? 'phase-off' : ''} ${phase === 'leaving' ? 'phase-leaving' : ''} ${expanded ? 'expanded' : 'collapsed'} ${layoutMode === 'side' ? 'side-drawer' : 'bottom-drawer'} ${hasActionBar ? 'with-action-bar' : 'without-action-bar'} ${glowActive ? 'journey-glow' : ''}`}
       style={glowActive && glowColor ? ({ '--journey-color': glowColor } as CSSProperties) : undefined}
     >
       {glowActive && glowSymbol && !expanded ? (
         <span className="drawer-journey-icon" aria-hidden="true">{glowSymbol}</span>
       ) : null}
       <button data-gesture-clickable="true" className="drawer-summary" onClick={() => onExpandedChange(!expanded)} aria-expanded={expanded}>
-        <span>
-          <small>{NODE_TYPE_LABELS[node.type]} / {node.category || '未分類'}</small>
-          <strong>{node.title}</strong>
+        <span className="drawer-summary-text">
+          <span className={`drawer-label-layer drawer-label-current ${fadingNode ? 'is-swapping' : ''}`} key={viewNode.id}>
+            <small>{NODE_TYPE_LABELS[viewNode.type]} / {viewNode.category || '未分類'}</small>
+            <strong>{viewNode.title}</strong>
+          </span>
+          {fadingNode && fadingNode.id !== viewNode.id ? (
+            <span className="drawer-label-layer drawer-label-fading" key={`fading-${fadingNode.id}`} aria-hidden="true">
+              <small>{NODE_TYPE_LABELS[fadingNode.type]} / {fadingNode.category || '未分類'}</small>
+              <strong>{fadingNode.title}</strong>
+            </span>
+          ) : null}
         </span>
         <span className="drawer-toggle" aria-hidden="true">
           <DrawerArrow direction={layoutMode === 'side' ? (expanded ? 'right' : 'left') : (expanded ? 'down' : 'up')} />
         </span>
       </button>
       <div className="drawer-content" aria-hidden={!expanded}>
-        {node.tags?.length ? <div className="tag-row">{node.tags.map((tag) => <span key={tag}>{tag}</span>)}</div> : null}
-        <p>{node.description || '尚未加入簡介。'}</p>
+        {viewNode.tags?.length ? <div className="tag-row">{viewNode.tags.map((tag) => <span key={tag}>{tag}</span>)}</div> : null}
+        <p>{viewNode.description || '尚未加入簡介。'}</p>
         <div className="hud-actions">
-          {node.url ? <button data-gesture-clickable="true" data-gesture-href={node.url} onClick={() => onOpenExternalLink(node.url ?? '')}>開啟連結</button> : null}
+          {viewNode.url ? <button data-gesture-clickable="true" data-gesture-href={viewNode.url} onClick={() => onOpenExternalLink(viewNode.url ?? '')}>開啟連結</button> : null}
           {isAdmin ? (
             <>
-              <button data-gesture-clickable="true" onClick={() => onEdit(node)}>編輯</button>
+              <button data-gesture-clickable="true" onClick={() => onEdit(viewNode)}>編輯</button>
               <button data-gesture-clickable="true" onClick={onAddRelation}>新增關聯</button>
-              <button data-gesture-clickable="true" className="danger" onClick={() => onDelete(node)}>刪除</button>
+              <button data-gesture-clickable="true" className="danger" onClick={() => onDelete(viewNode)}>刪除</button>
             </>
           ) : null}
         </div>
         <div className="relation-list">
           <h3>關聯節點</h3>
           {relations.length === 0 ? <p className="muted">尚無關聯。</p> : relations.map((link) => {
-            const other = link.source === node.id ? link.target : link.source
+            const other = link.source === viewNode.id ? link.target : link.source
             const relatedNode = getNode(other)
             return (
               <div className="relation-item" key={link.id}>
