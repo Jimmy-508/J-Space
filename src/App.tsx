@@ -13,7 +13,7 @@ import { GestureStateMachine } from './gesture/gestureStateMachine'
 import { HandTrackingSession } from './gesture/handTracking'
 import { firestoreKnowledgeRepository } from './repository/firestoreKnowledgeRepository'
 import { knowledgeRepository } from './repository/knowledgeRepository'
-import KnowledgeGraph3D, { type SummonTouchDrain } from './scene/KnowledgeGraph3D'
+import KnowledgeGraph3D, { SUMMON_TRANSITION_MS, type SummonTouchDrain } from './scene/KnowledgeGraph3D'
 import type { ImageViewerLoadState } from './scene/ImageContentViewer'
 import {
   DEFAULT_CUSTOM_NEBULA,
@@ -440,6 +440,11 @@ export default function App() {
   const orientationResetTimerRef = useRef<number | undefined>(undefined)
   const summonTransitionTimerRef = useRef<number | undefined>(undefined)
   const summonExitTimerRef = useRef<number | undefined>(undefined)
+  // Transition completion bodies, shared by the timers and the
+  // tap-to-skip listener below (v1.2.0: the stardust transition runs
+  // ~4.6s, and a tap during it lands the end state immediately).
+  const summonEntryCompleteRef = useRef<(() => void) | undefined>(undefined)
+  const summonExitCompleteRef = useRef<(() => void) | undefined>(undefined)
   const summonDeployTimerRef = useRef<number | undefined>(undefined)
   const summonChargeAudioRef = useRef<string | undefined>(undefined)
   // Touch/mouse black hole origin, reported by the scene during a
@@ -619,14 +624,16 @@ export default function App() {
       setPendingSummonTransition(true)
       setTransitionTitle('summon')
       setAppMode('transition-to-summon')
-      summonTransitionTimerRef.current = window.setTimeout(() => {
+      const completeEntry = () => {
         summonTransitionTimerRef.current = undefined
         setSummonStage('setup')
         setAppMode('summon')
         setTransitionTitle(null)
         setPendingSummonTransition(false)
         setControlResetKey((value) => value + 1)
-      }, 920)
+      }
+      summonEntryCompleteRef.current = completeEntry
+      summonTransitionTimerRef.current = window.setTimeout(completeEntry, SUMMON_TRANSITION_MS)
       return
     }
     if (selectedIdRef.current !== node.id) {
@@ -755,7 +762,7 @@ export default function App() {
     setHoldingSummonStarId(undefined)
     setClearingResolved(false)
     summonChargeAudioRef.current = undefined
-    summonExitTimerRef.current = window.setTimeout(() => {
+    const completeExit = () => {
       summonExitTimerRef.current = undefined
       setAppMode('universe')
       setSummonStage('setup')
@@ -766,7 +773,9 @@ export default function App() {
       setTransitionTitle(null)
       setPendingSummonTransition(false)
       universeUiSnapshotRef.current = undefined
-    }, 820)
+    }
+    summonExitCompleteRef.current = completeExit
+    summonExitTimerRef.current = window.setTimeout(completeExit, SUMMON_TRANSITION_MS)
   }, [])
 
   const selectSummonStar = useCallback((id: string) => {
@@ -952,6 +961,32 @@ export default function App() {
 
   useEffect(() => {
     appModeRef.current = appMode
+  }, [appMode])
+
+  // Tap-to-skip (v1.2.0): while a summon transition is playing, any
+  // pointerdown lands its end state immediately — the same completion
+  // body the timer would have run. The listener only exists during
+  // transition modes, and pointerdown precedes the click that starts a
+  // transition, so the initiating tap can never skip its own ride.
+  useEffect(() => {
+    if (appMode !== 'transition-to-summon' && appMode !== 'transition-to-universe') return
+    const skip = () => {
+      if (appModeRef.current === 'transition-to-summon') {
+        if (summonTransitionTimerRef.current !== undefined) {
+          window.clearTimeout(summonTransitionTimerRef.current)
+          summonTransitionTimerRef.current = undefined
+        }
+        summonEntryCompleteRef.current?.()
+      } else if (appModeRef.current === 'transition-to-universe') {
+        if (summonExitTimerRef.current !== undefined) {
+          window.clearTimeout(summonExitTimerRef.current)
+          summonExitTimerRef.current = undefined
+        }
+        summonExitCompleteRef.current?.()
+      }
+    }
+    window.addEventListener('pointerdown', skip)
+    return () => window.removeEventListener('pointerdown', skip)
   }, [appMode])
 
   useEffect(() => {

@@ -154,43 +154,6 @@ button:disabled {
   transform: scale(var(--scene-focus-scale, 1));
 }
 
-.graph-canvas.is-warp-transitioning canvas {
-  animation: scene-warp-transition 920ms cubic-bezier(0.22, 0.72, 0.18, 1) both;
-}
-
-@keyframes scene-warp-transition {
-  0% {
-    filter: blur(0) brightness(1);
-    opacity: 1;
-    transform: scale(1);
-  }
-  11% {
-    filter: blur(1.2px) brightness(1.12);
-    opacity: 0.96;
-    transform: scale(1.013);
-  }
-  22% {
-    filter: blur(2.4px) brightness(1.24);
-    opacity: 0.92;
-    transform: scale(1.026);
-  }
-  78% {
-    filter: blur(2.4px) brightness(1.24);
-    opacity: 0.92;
-    transform: scale(1.026);
-  }
-  89% {
-    filter: blur(1.2px) brightness(1.12);
-    opacity: 0.96;
-    transform: scale(1.013);
-  }
-  100% {
-    filter: blur(0) brightness(1);
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-
 .top-bar,
 .action-bar-shell,
 .node-drawer,
@@ -654,86 +617,6 @@ button:disabled {
   color: rgba(245, 250, 255, 0.92);
   transform: translate(-50%, -50%) scale(1);
   text-shadow: 0 0 34px rgba(173, 214, 255, 0.42), 0 0 76px rgba(245, 202, 122, 0.26);
-}
-
-.app-shell.summon-transitioning::before,
-.app-shell.summon-transitioning::after {
-  position: fixed;
-  inset: -18vmax;
-  pointer-events: none;
-  content: "";
-}
-
-.app-shell.summon-transitioning::before {
-  z-index: 16;
-  background:
-    repeating-conic-gradient(
-      from 0.04turn at 50% 50%,
-      transparent 0deg,
-      transparent 8deg,
-      rgba(192, 221, 255, 0.24) 9deg,
-      transparent 11deg,
-      transparent 20deg,
-      rgba(242, 201, 109, 0.16) 21deg,
-      transparent 23deg
-    ),
-    radial-gradient(circle at 50% 50%, rgba(248, 252, 255, 0.42), rgba(129, 176, 255, 0.18) 14%, transparent 42%);
-  filter: blur(1px);
-  opacity: 0;
-  transform: scale(0.34) rotate(0deg);
-  animation: summon-warp-streaks 920ms cubic-bezier(0.22, 0.72, 0.18, 1) both;
-  mix-blend-mode: screen;
-}
-
-.app-shell.summon-transitioning::after {
-  z-index: 17;
-  background:
-    radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.86), rgba(242, 201, 109, 0.24) 8%, rgba(133, 185, 255, 0.13) 22%, transparent 46%),
-    linear-gradient(90deg, transparent 0%, rgba(207, 226, 255, 0.18) 49%, rgba(255, 244, 210, 0.22) 50%, rgba(207, 226, 255, 0.18) 51%, transparent 100%);
-  opacity: 0;
-  transform: scale(0.7);
-  animation: summon-warp-flash 920ms cubic-bezier(0.2, 0.7, 0.18, 1) both;
-  mix-blend-mode: screen;
-}
-
-@keyframes summon-warp-streaks {
-  0% {
-    opacity: 0;
-    transform: scale(0.34) rotate(0deg);
-  }
-  20% {
-    opacity: 0.68;
-  }
-  68% {
-    opacity: 0.68;
-  }
-  84% {
-    opacity: 0.42;
-  }
-  100% {
-    opacity: 0;
-    transform: scale(1.76) rotate(18deg);
-  }
-}
-
-@keyframes summon-warp-flash {
-  0% {
-    opacity: 0;
-    transform: scale(0.7);
-  }
-  28% {
-    opacity: 0.88;
-  }
-  54% {
-    opacity: 0.88;
-  }
-  72% {
-    opacity: 0.34;
-  }
-  100% {
-    opacity: 0;
-    transform: scale(1.18);
-  }
 }
 
 .summon-panel {

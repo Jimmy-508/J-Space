@@ -102,10 +102,14 @@ const typeColors: Record<string, number> = {
   file: 0xd1e0f9,
 }
 
+// Solar grade (v1.2.0, Jimmy's ruling): the summon node is a fixed
+// built-in system body, and its one fixed colour is now the sun — a
+// saturated solar gold core over amber and deep-orange glows, replacing
+// the pale straw gold it shipped with.
 const summonNodeColors = {
-  core: 0xf5d28c,
-  midGlow: 0xc99a3d,
-  outerGlow: 0x8a6728,
+  core: 0xffd23e,
+  midGlow: 0xf59a1d,
+  outerGlow: 0xcc6a08,
 }
 
 // Value re-grade (this round): the previous "jewel" cores still sat
@@ -2287,55 +2291,317 @@ const createComet = (texture: THREE.Texture) => {
   return group
 }
 
-// Warp 轉場強度包絡：smoothstep 升起到 22% → 峰值平台 → 78% 起 smoothstep 落下。
-// 原本的 sin(π·p) 峰只有中間約 29% 的時間在 ≥0.9，看起來一閃而過；平台型在
-// 峰值上限與頭尾不變的前提下，把強段拉長到約 65%。星線與背景星場共用這個值。
-const warpPlateauEnvelope = (progress: number) => {
-  const p = THREE.MathUtils.clamp(progress, 0, 1)
-  const rise = THREE.MathUtils.smoothstep(p, 0, 0.22)
-  const fall = 1 - THREE.MathUtils.smoothstep(p, 0.78, 1)
-  return Math.min(rise, fall)
+// ---------------------------------------------------------------------------
+// Summon transition stardust (replaces the warp, v1.2.0).
+//
+// Ported from J-Pet's "last touch" angel-stardust farewell (stardustBurst,
+// j-pet v90): ~530 glowing motes spiral out along three galactic arms —
+// inner motes orbit faster than outer ones, the arms trail behind, the
+// bright core motes burst first — then the whole cloud breaks free with
+// its tangential inertia and streams outward trailing light, ~4.6s end
+// to end. Two deliberate departures from the J-Pet original: (1) its
+// upward "return to the sky" current is NOT ported — J-Space already
+// floats in the star sea, so the bloom is a radial spiral around the
+// summon star with a slight disc tilt and no privileged direction;
+// (2) every pose is a closed-form function of the timeline τ, so the
+// return trip plays the identical timeline backwards (convergence)
+// through the same evaluator, and the per-frame loop allocates nothing.
+// ---------------------------------------------------------------------------
+export const SUMMON_TRANSITION_MS = 4600
+const STARDUST_TOTAL_S = SUMMON_TRANSITION_MS / 1000
+const STARDUST_MAIN_COUNT = 460
+const STARDUST_CORE_COUNT = 72
+const STARDUST_COUNT = STARDUST_MAIN_COUNT + STARDUST_CORE_COUNT
+// J-Pet's disc radius in stage pixels; burst speeds and mote sizes in
+// the params below are authored against it and rescaled by the real
+// disc radius at runtime.
+const STARDUST_REF_DISC_PX = 130
+
+// mulberry32: the burst layout is identical on every run (and identical
+// for the mirrored return), like every other seeded system in this file.
+const createStardustRng = (seed: number) => {
+  let state = seed >>> 0
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0
+    let t = state
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
 }
 
-const createWarpStreaks = () => {
-  const count = 220
-  const positions = new Float32Array(count * 2 * 3)
-  const colors = new Float32Array(count * 2 * 3)
-  const base = new Float32Array(count * 4)
-  for (let i = 0; i < count; i += 1) {
-    const angle = Math.random() * Math.PI * 2
-    const radius = Math.sqrt(Math.random()) * 34
-    const x = Math.cos(angle) * radius
-    const y = Math.sin(angle) * radius * 0.58
-    const z = -18 - Math.random() * 122
-    const speed = 36 + Math.random() * 64
-    base[i * 4] = x
-    base[i * 4 + 1] = y
-    base[i * 4 + 2] = z
-    base[i * 4 + 3] = speed
-    const warmth = Math.random()
-    const r = 0.62 + warmth * 0.34
-    const g = 0.78 + warmth * 0.22
-    const b = 1.08 + warmth * 0.18
-    colors.set([r, g, b, r * 0.35, g * 0.42, b * 0.55], i * 6)
+type StardustParams = {
+  delay: Float32Array
+  spiralDur: Float32Array
+  life: Float32Array
+  ang0: Float32Array
+  rad0: Float32Array
+  omega: Float32Array
+  grow: Float32Array
+  burst: Float32Array
+  sizeSeed: Float32Array
+  phase: Float32Array
+  colorSlot: Uint8Array
+}
+
+const buildStardustParams = (): StardustParams => {
+  const rand = createStardustRng(0x5eed4601)
+  const params: StardustParams = {
+    delay: new Float32Array(STARDUST_COUNT),
+    spiralDur: new Float32Array(STARDUST_COUNT),
+    life: new Float32Array(STARDUST_COUNT),
+    ang0: new Float32Array(STARDUST_COUNT),
+    rad0: new Float32Array(STARDUST_COUNT),
+    omega: new Float32Array(STARDUST_COUNT),
+    grow: new Float32Array(STARDUST_COUNT),
+    burst: new Float32Array(STARDUST_COUNT),
+    sizeSeed: new Float32Array(STARDUST_COUNT),
+    phase: new Float32Array(STARDUST_COUNT),
+    colorSlot: new Uint8Array(STARDUST_COUNT),
   }
-  const geometry = new THREE.BufferGeometry()
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
-  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
-  geometry.userData.base = base
-  const material = new THREE.LineBasicMaterial({
+  const sizeFor = (big: boolean) => {
+    if (big) return 2.6 + rand() * 3.4
+    const tier = rand()
+    return tier < 0.68 ? 0.7 + rand() * 1.1 : tier < 0.94 ? 1.9 + rand() * 1.7 : 3.8 + rand() * 3
+  }
+  for (let index = 0; index < STARDUST_COUNT; index += 1) {
+    const core = index >= STARDUST_MAIN_COUNT
+    // J-Pet: ~72% of motes ride the three arms (angle dragged back by
+    // radius = trailing spiral arms), the rest fill the body uniformly.
+    const rad0 = core ? 0.05 + rand() * 0.27 : Math.sqrt(rand())
+    const arm = Math.floor(rand() * 3)
+    const ang0 = rand() < 0.72
+      ? arm * ((Math.PI * 2) / 3) - rad0 * 2.25 + (rand() * 2 - 1) * (0.1 + rad0 * 0.16)
+      : rand() * Math.PI * 2
+    const spiralDur = core ? 1.08 + rand() * 0.34 : 1.4 + rand() * 0.5
+    const delay = core ? 0.15 + rand() * 0.28 : rad0 * 0.45 + rand() * 0.25
+    const burstMin = core ? 186 : 78 + rad0 * 74
+    const burstMax = core ? 302 : 138 + rad0 * 96
+    params.rad0[index] = rad0
+    params.ang0[index] = ang0
+    params.omega[index] = (2.05 + rand() * 0.7) * (1.18 - rad0 * 0.38)
+    params.grow[index] = 0.34 + rand() * 0.28 + rad0 * 0.06
+    params.spiralDur[index] = spiralDur
+    params.delay[index] = delay
+    params.burst[index] = (burstMin + rand() * (burstMax - burstMin)) / STARDUST_REF_DISC_PX
+    // Life is clamped so the very last mote has faded by the timeline
+    // end (the mode flips at exactly STARDUST_TOTAL_S).
+    params.life[index] = Math.min(
+      spiralDur + 1.9 + rand() * 1.05,
+      STARDUST_TOTAL_S - delay - 0.12,
+    )
+    params.sizeSeed[index] = sizeFor(core)
+    params.phase[index] = rand() * Math.PI * 2
+    params.colorSlot[index] = Math.floor(rand() * 7)
+  }
+  return params
+}
+
+const stardustSpiralScratch = { x: 0, y: 0, ang: 0 }
+// Spiral-phase pose (disc units) at local time lt: the closed-form twin
+// of J-Pet's integrator — radius follows ∫grow·(0.32 + 1.65·sk²) exactly,
+// angle integrates ω/(0.55 + rad) against the running average radius.
+const stardustSpiralPose = (params: StardustParams, index: number, lt: number) => {
+  const dur = params.spiralDur[index]
+  const grow = params.grow[index]
+  const lt3 = lt * lt * lt
+  const invDur2 = 1 / (dur * dur)
+  const rad = params.rad0[index] + grow * (0.32 * lt + 0.55 * lt3 * invDur2)
+  const radAvg = params.rad0[index] + grow * (0.16 * lt + 0.1375 * lt3 * invDur2)
+  const ang = params.ang0[index] + (params.omega[index] * lt) / (0.55 + radAvg)
+  stardustSpiralScratch.x = Math.cos(ang) * rad
+  stardustSpiralScratch.y = Math.sin(ang) * rad
+  stardustSpiralScratch.ang = ang
+  return stardustSpiralScratch
+}
+
+const stardustPoseScratch = { x: 0, y: 0, alpha: 0, sizeMul: 1 }
+// Full-timeline pose at timeline time τ (seconds). `elapsed` is the
+// real (unmirrored) effect elapsed, used only for the twinkle phase.
+const stardustPose = (params: StardustParams, index: number, tau: number, elapsed: number) => {
+  const out = stardustPoseScratch
+  const lt = tau - params.delay[index]
+  const life = params.life[index]
+  if (lt <= 0 || lt >= life) {
+    out.x = 0
+    out.y = 0
+    out.alpha = 0
+    out.sizeMul = 1
+    return out
+  }
+  const dur = params.spiralDur[index]
+  let x: number
+  let y: number
+  if (lt < dur) {
+    const pose = stardustSpiralPose(params, index, lt)
+    x = pose.x
+    y = pose.y
+  } else {
+    // Burst: keep 52% of the spiral's tangential velocity (finite
+    // difference of the closed form) and add the radial burst. J-Pet's
+    // extra upward kick is deliberately absent (see header note).
+    const end = stardustSpiralPose(params, index, dur)
+    const bx = end.x
+    const by = end.y
+    const bang = end.ang
+    const prev = stardustSpiralPose(params, index, Math.max(0, dur - 0.03))
+    const vx = ((bx - prev.x) / 0.03) * 0.52 + Math.cos(bang) * params.burst[index]
+    const vy = ((by - prev.y) / 0.03) * 0.52 + Math.sin(bang) * params.burst[index]
+    const s = lt - dur
+    x = bx + (vx * (1 - Math.exp(-0.3 * s))) / 0.3
+    y = by + (vy * (1 - Math.exp(-0.1 * s))) / 0.1
+  }
+  const k = lt / life
+  const fadeIn = Math.min(1, lt / 0.16)
+  const fadeOut = k < 0.62 ? 1 : 1 - (k - 0.62) / 0.38
+  out.x = x
+  out.y = y
+  out.alpha = fadeIn * fadeOut * (0.72 + 0.28 * Math.sin(elapsed * 7 + params.phase[index] * 3))
+  out.sizeMul = 1 - k * 0.3
+  return out
+}
+
+// J-Pet's mote sprite: white-hot core melting into the mote colour and
+// out to transparency. The hue rides the vertex colour; the fragment
+// shader re-whitens the core so a single white ramp serves every mote.
+const createStardustSpriteTexture = () => {
+  const canvas = document.createElement('canvas')
+  canvas.width = 64
+  canvas.height = 64
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return new THREE.CanvasTexture(canvas)
+  const gradient = ctx.createRadialGradient(32, 32, 0, 32, 32, 32)
+  gradient.addColorStop(0, 'rgba(255,255,255,1)')
+  gradient.addColorStop(0.22, 'rgba(255,255,255,0.9)')
+  gradient.addColorStop(0.55, 'rgba(255,255,255,0.28)')
+  gradient.addColorStop(1, 'rgba(255,255,255,0)')
+  ctx.fillStyle = gradient
+  ctx.fillRect(0, 0, 64, 64)
+  return new THREE.CanvasTexture(canvas)
+}
+
+type StardustSystem = {
+  group: THREE.Group
+  points: THREE.Points
+  trails: THREE.LineSegments
+  bloom: THREE.Sprite
+  texture: THREE.Texture
+  params: StardustParams
+  positions: Float32Array
+  colors: Float32Array
+  alphas: Float32Array
+  sizeMuls: Float32Array
+  trailPositions: Float32Array
+  trailColors: Float32Array
+}
+
+const createStardustTransition = (): StardustSystem => {
+  const texture = createStardustSpriteTexture()
+  const params = buildStardustParams()
+  const positions = new Float32Array(STARDUST_COUNT * 3)
+  const colors = new Float32Array(STARDUST_COUNT * 3)
+  const alphas = new Float32Array(STARDUST_COUNT)
+  const sizeMuls = new Float32Array(STARDUST_COUNT).fill(1)
+  const sizes = new Float32Array(STARDUST_COUNT)
+  for (let index = 0; index < STARDUST_COUNT; index += 1) sizes[index] = params.sizeSeed[index]
+
+  const pointsGeometry = new THREE.BufferGeometry()
+  pointsGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+  pointsGeometry.setAttribute('aColor', new THREE.BufferAttribute(colors, 3))
+  pointsGeometry.setAttribute('aAlpha', new THREE.BufferAttribute(alphas, 1))
+  pointsGeometry.setAttribute('aSizeMul', new THREE.BufferAttribute(sizeMuls, 1))
+  pointsGeometry.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1))
+  const pointsMaterial = new THREE.ShaderMaterial({
+    uniforms: {
+      uMap: { value: texture },
+      uProjFactor: { value: 600 },
+      uSizeFactor: { value: 1 },
+    },
+    vertexShader: `
+      attribute vec3 aColor;
+      attribute float aAlpha;
+      attribute float aSizeMul;
+      attribute float aSize;
+      uniform float uProjFactor;
+      uniform float uSizeFactor;
+      varying vec3 vColor;
+      varying float vAlpha;
+      void main() {
+        vColor = aColor;
+        vAlpha = aAlpha;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        gl_PointSize = aSize * aSizeMul * uSizeFactor / max(0.1, -mv.z);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D uMap;
+      varying vec3 vColor;
+      varying float vAlpha;
+      void main() {
+        vec4 tex = texture2D(uMap, gl_PointCoord);
+        float d = length(gl_PointCoord - 0.5) * 2.0;
+        vec3 col = mix(vec3(1.0), vColor, smoothstep(0.1, 0.55, d));
+        float a = tex.a * vAlpha;
+        if (a < 0.004) discard;
+        gl_FragColor = vec4(col, a);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    fog: false,
+  })
+  const points = new THREE.Points(pointsGeometry, pointsMaterial)
+  points.frustumCulled = false
+  points.renderOrder = 24
+
+  const trailPositions = new Float32Array(STARDUST_COUNT * 2 * 3)
+  const trailColors = new Float32Array(STARDUST_COUNT * 2 * 3)
+  const trailsGeometry = new THREE.BufferGeometry()
+  trailsGeometry.setAttribute('position', new THREE.BufferAttribute(trailPositions, 3))
+  trailsGeometry.setAttribute('color', new THREE.BufferAttribute(trailColors, 3))
+  const trails = new THREE.LineSegments(trailsGeometry, new THREE.LineBasicMaterial({
     vertexColors: true,
+    transparent: true,
+    opacity: 1,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    fog: false,
+  }))
+  trails.frustumCulled = false
+  trails.renderOrder = 23
+
+  const bloom = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: texture,
+    color: 0xffe9a8,
     transparent: true,
     opacity: 0,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     fog: false,
-  })
-  const lines = new THREE.LineSegments(geometry, material)
-  lines.visible = false
-  lines.renderOrder = 12
-  return lines
+  }))
+  bloom.renderOrder = 22
+
+  const group = new THREE.Group()
+  group.add(bloom)
+  group.add(trails)
+  group.add(points)
+  group.visible = false
+  return {
+    group, points, trails, bloom, texture, params,
+    positions, colors, alphas, sizeMuls, trailPositions, trailColors,
+  }
 }
+
+// Slight galactic inclination for the dust disc, applied in camera
+// space so the bloom always reads as a tilted spiral galaxy.
+const STARDUST_TILT_QUAT = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.45, 0, 0.18))
+const stardustCenterScratch = new THREE.Vector3()
+const stardustScaleScratch = new THREE.Vector3()
+const resultTargetWorldScratch = new THREE.Vector3()
+const resultTargetProjectedScratch = new THREE.Vector3()
+const lensBufferSizeScratch = new THREE.Vector2()
 
 const disposeComet = (comet: THREE.Object3D) => {
   comet.traverse((child) => {
@@ -2437,8 +2703,45 @@ export default function KnowledgeGraph3D({
   const nebulaRef = useRef<THREE.Sprite[]>([])
   const atmosphereNebulaRef = useRef<THREE.Sprite[]>([])
   const backgroundFlaresRef = useRef<THREE.Sprite[]>([])
-  const warpStreaksRef = useRef<THREE.LineSegments | null>(null)
-  const warpTransitionRef = useRef({ active: false, startedAt: 0, direction: 1 })
+  const stardustRef = useRef<StardustSystem | null>(null)
+  const stardustTransitionRef = useRef({ active: false, startedAt: 0, direction: 1 })
+  // Stardust colour pool (J-Pet weighting): solar golds anchor the
+  // palette, two of seven slots ride the ACTIVE nebula theme (preset or
+  // the user's custom star-sea colours), white and pale gold carry the
+  // highlights. Nebula picks are vivid-lifted — deep-space theme tones
+  // are authored dim, and the dust must read as saturated jewel light,
+  // never pastel (the dormant stardust recipe stays dormant). Rebuilt
+  // at every transition start from nebulaThemeRef, so a settings
+  // change is picked up by the very next transition.
+  const assignStardustColors = (system: StardustSystem) => {
+    const theme = nebulaThemeRef.current
+    const lift = (hex: number) => {
+      const color = new THREE.Color(hex)
+      const hsl = { h: 0, s: 0, l: 0 }
+      color.getHSL(hsl)
+      color.setHSL(hsl.h, Math.max(hsl.s, 0.72), THREE.MathUtils.clamp(hsl.l, 0.58, 0.74))
+      return color
+    }
+    const nebulaA = lift(theme.nebulaColors[3] ?? theme.nebulaColors[0] ?? 0x516f96)
+    const nebulaB = lift(theme.flareColors[0] ?? theme.nebulaColors[1] ?? 0xdcecff)
+    const pool: THREE.Color[] = [
+      new THREE.Color(0xffc93c),
+      nebulaA,
+      nebulaB,
+      new THREE.Color(0xffffff),
+      new THREE.Color(0xffe9a8),
+      nebulaA,
+      new THREE.Color(0xffffff),
+    ]
+    const { colors, params } = system
+    for (let index = 0; index < STARDUST_COUNT; index += 1) {
+      const color = pool[params.colorSlot[index]]
+      colors[index * 3] = color.r
+      colors[index * 3 + 1] = color.g
+      colors[index * 3 + 2] = color.b
+    }
+    system.points.geometry.getAttribute('aColor').needsUpdate = true
+  }
   const selectedEffectsRef = useRef<THREE.Object3D[]>([])
   const contentMarkersRef = useRef<THREE.Object3D[]>([])
   const coreEffectsRef = useRef<THREE.Object3D[]>([])
@@ -2451,6 +2754,15 @@ export default function KnowledgeGraph3D({
   const graphDustGeometriesRef = useRef<THREE.BufferGeometry[]>([])
   const summonDustGeometriesRef = useRef<THREE.BufferGeometry[]>([])
   const dustGovernorRef = useRef({ tier: 1, density: DUST_TIER_DENSITY[1], emaMs: 16, lastEval: 0, goodStreak: 0, forcedTier: -1 })
+  // Pixel-ratio governor (v1.2.0, classroom-touchscreen round): the
+  // renderer starts at min(devicePixelRatio, 1.6) exactly as before.
+  // If the frame-time EMA stays slow across two consecutive ~1.5s
+  // evaluations, the ratio steps down toward a floor of 1.0 — the
+  // established adaptive-resolution pattern from the sister teaching
+  // tools. It NEVER steps back up mid-session, and it changes only
+  // the rasterisation resolution: scene content, effects, textures
+  // and colours are untouched.
+  const pixelRatioGovernorRef = useRef({ emaMs: 16, lastEval: 0, badStreak: 0, ratio: 1, evals: 0 })
   const labelSpritesRef = useRef<THREE.Sprite[]>([])
   const relatedHalosRef = useRef<THREE.Object3D[]>([])
   const dwellFeedbackRef = useRef<THREE.Mesh | null>(null)
@@ -2843,6 +3155,7 @@ export default function KnowledgeGraph3D({
       camera.aspect = width / height
       camera.updateProjectionMatrix()
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.6))
+      pixelRatioGovernorRef.current.ratio = Math.min(window.devicePixelRatio, 1.6)
       renderer.setSize(width, height, false)
       imageViewerRef.current?.resize()
     }
@@ -2876,10 +3189,12 @@ export default function KnowledgeGraph3D({
       field.renderOrder = 0
       scene.add(field)
     })
-    const warpStreaks = createWarpStreaks()
-    warpStreaks.renderOrder = 0
-    scene.add(warpStreaks)
-    warpStreaksRef.current = warpStreaks
+    // Summon transition stardust: built once at scene init (geometry,
+    // sprite texture, seeded params) so the first entry pays no build
+    // cost — same prewarm discipline as the black-hole stack below.
+    const stardust = createStardustTransition()
+    scene.add(stardust.group)
+    stardustRef.current = stardust
     const nebulaLayer = [
       { color: 0x27456f, opacity: 0.215, position: [-30, 12, -72], scale: [60, 32, 1] },
       { color: 0x3b527d, opacity: 0.16, position: [34, -8, -84], scale: [54, 28, 1] },
@@ -3423,7 +3738,7 @@ export default function KnowledgeGraph3D({
     // the noise-texture upload, the flow-particle buffer upload and the
     // lens target's full-size allocation - the one-beat hitch Jimmy feels
     // on the first draw only. Pay it all here instead: the moment summon
-    // mode is entered (inside the 920ms warp transition in the real app),
+    // mode is entered (inside the 4.6s stardust transition in the real app),
     // render the full black-hole stack plus the lens pass once into an
     // offscreen target, then park every part back to hidden. Nothing is
     // presented to the canvas, and no visual spec changes.
@@ -3607,6 +3922,32 @@ export default function KnowledgeGraph3D({
           setTier: (tier: number | null) => {
             dustGovernor.forcedTier = tier === null ? -1 : Math.max(0, Math.min(DUST_TIER_DENSITY.length - 1, tier))
           },
+        }
+      }
+      // Pixel-ratio governor: same EMA/cadence family as the dust
+      // governor above, stricter trigger (two consecutive slow
+      // evaluations after a warm-up grace), down-only steps.
+      const prGovernor = pixelRatioGovernorRef.current
+      prGovernor.emaMs = prGovernor.emaMs * 0.95 + Math.min(deltaTimeMs, 100) * 0.05
+      if (nowMs - prGovernor.lastEval > 1500) {
+        prGovernor.lastEval = nowMs
+        prGovernor.evals += 1
+        if (prGovernor.evals > 4) {
+          if (prGovernor.emaMs > 26) {
+            prGovernor.badStreak += 1
+            if (prGovernor.badStreak >= 2 && prGovernor.ratio > 1) {
+              prGovernor.ratio = Math.max(1, prGovernor.ratio - 0.15)
+              prGovernor.badStreak = 0
+              renderer.setPixelRatio(prGovernor.ratio)
+              renderer.setSize(mount.clientWidth, mount.clientHeight, false)
+            }
+          } else {
+            prGovernor.badStreak = 0
+          }
+        }
+        ;(window as unknown as { __pixelRatioGovernor?: unknown }).__pixelRatioGovernor = {
+          ratio: Number(prGovernor.ratio.toFixed(2)),
+          emaMs: Number(prGovernor.emaMs.toFixed(1)),
         }
       }
       const dustDensityTarget = DUST_TIER_DENSITY[dustGovernor.tier]
@@ -3971,51 +4312,109 @@ export default function KnowledgeGraph3D({
         universeFocusMotionBlur.cameraPosition.copy(camera.position)
         universeFocusMotionBlur.cameraTarget.copy(cameraTargetRef.current)
       }
-      const warp = warpTransitionRef.current
-      const transitionDuration = appModeRef.current === 'transition-to-universe' ? 820 : 920
-      if (transitionActive && !warp.active) {
-        warp.active = true
-        warp.startedAt = nowMs
-        warp.direction = appModeRef.current === 'transition-to-universe' ? -1 : 1
-        mount.classList.remove('is-warp-transitioning')
-        void mount.offsetWidth
-        mount.classList.add('is-warp-transitioning')
-      } else if (!transitionActive && warp.active) {
-        warp.active = false
-        mount.classList.remove('is-warp-transitioning')
+      const dust = stardustTransitionRef.current
+      const dustSystem = stardustRef.current
+      if (transitionActive && !dust.active) {
+        dust.active = true
+        dust.startedAt = nowMs
+        dust.direction = appModeRef.current === 'transition-to-universe' ? -1 : 1
+        if (dustSystem) assignStardustColors(dustSystem)
+      } else if (!transitionActive && dust.active) {
+        dust.active = false
+        if (dustSystem) dustSystem.group.visible = false
       }
-      const warpProgress = warp.active ? THREE.MathUtils.clamp((nowMs - warp.startedAt) / transitionDuration, 0, 1) : 0
-      const warpPeak = warp.active ? warpPlateauEnvelope(warpProgress) : 0
-      const warpStreaks = warpStreaksRef.current
-      if (warpStreaks) {
-        warpStreaks.visible = warpPeak > 0.02
-        warpStreaks.position.copy(camera.position)
-        warpStreaks.quaternion.copy(camera.quaternion)
-        const material = warpStreaks.material as THREE.LineBasicMaterial
-        material.opacity = 0.72 * warpPeak
-        const geometry = warpStreaks.geometry
-        const positions = geometry.getAttribute('position') as THREE.BufferAttribute
-        const values = positions.array as Float32Array
-        const base = geometry.userData.base as Float32Array
-        for (let i = 0; i < base.length / 4; i += 1) {
-          const baseX = base[i * 4]
-          const baseY = base[i * 4 + 1]
-          const baseDepth = -base[i * 4 + 2]
-          const speed = base[i * 4 + 3]
-          const depth = 18 + ((baseDepth + (nowMs - warp.startedAt) * 0.001 * speed) % 128)
-          const z = -depth
-          const stretch = 5 + warpPeak * (26 + speed * 0.08)
-          const spread = 1 + warpPeak * 0.42
-          const pull = 1 - warpPeak * 0.48
-          const direction = warp.direction
-          values[i * 6] = baseX * spread
-          values[i * 6 + 1] = baseY * spread
-          values[i * 6 + 2] = z
-          values[i * 6 + 3] = baseX * pull
-          values[i * 6 + 4] = baseY * pull
-          values[i * 6 + 5] = z - stretch * direction
+      if (dust.active && dustSystem) {
+        const summonMesh = nodeMeshesRef.current.get(SUMMON_NODE_ID)
+        if (summonMesh) {
+          const elapsed = THREE.MathUtils.clamp((nowMs - dust.startedAt) / 1000, 0, STARDUST_TOTAL_S)
+          const tau = dust.direction === 1 ? elapsed : STARDUST_TOTAL_S - elapsed
+
+          summonMesh.getWorldPosition(stardustCenterScratch)
+          summonMesh.getWorldScale(stardustScaleScratch)
+          // Disc radius: J-Pet's motes spawn across the body ellipse
+          // (rx ≈ 0.88 × body radius); the summon body radius is 0.52,
+          // so one disc unit ≈ 0.4576 world units at scale 1.
+          const discR = 0.4576 * stardustScaleScratch.x
+          const dustGroup = dustSystem.group
+          dustGroup.visible = true
+          dustGroup.position.copy(stardustCenterScratch)
+          dustGroup.quaternion.copy(camera.quaternion).multiply(STARDUST_TILT_QUAT)
+          dustGroup.scale.setScalar(discR)
+          const projFactor = renderer.domElement.height * 0.5 * camera.projectionMatrix.elements[5]
+          const centerDistance = Math.max(0.1, camera.position.distanceTo(stardustCenterScratch))
+          const pxPerUnit = (projFactor * discR) / centerDistance
+          const pointsMaterial = dustSystem.points.material as THREE.ShaderMaterial
+          pointsMaterial.uniforms.uProjFactor.value = projFactor
+          pointsMaterial.uniforms.uSizeFactor.value = (7 * discR * projFactor) / STARDUST_REF_DISC_PX
+          const { params, positions, colors, alphas, sizeMuls, trailPositions, trailColors } = dustSystem
+          for (let index = 0; index < STARDUST_COUNT; index += 1) {
+            const head = stardustPose(params, index, tau, elapsed)
+            const hx = head.x
+            const hy = head.y
+            const hAlpha = head.alpha
+            positions[index * 3] = hx
+            positions[index * 3 + 1] = hy
+            positions[index * 3 + 2] = 0
+            alphas[index] = hAlpha
+            sizeMuls[index] = head.sizeMul
+            // Trail: sample the same timeline 0.07s behind the mote's
+            // direction of travel (J-Pet strokes pos − v·0.07), shown
+            // only above J-Pet's 104px/s speed threshold.
+            const tail = stardustPose(params, index, tau - dust.direction * 0.07, elapsed)
+            const dx = hx - tail.x
+            const dy = hy - tail.y
+            const speedPx = (Math.sqrt(dx * dx + dy * dy) / 0.07) * pxPerUnit
+            const tBase = index * 6
+            if (hAlpha > 0.01 && tail.alpha > 0 && speedPx > 104) {
+              trailPositions[tBase] = tail.x
+              trailPositions[tBase + 1] = tail.y
+              trailPositions[tBase + 2] = 0
+              trailPositions[tBase + 3] = hx
+              trailPositions[tBase + 4] = hy
+              trailPositions[tBase + 5] = 0
+              const fade = hAlpha * 0.46
+              trailColors[tBase] = 0
+              trailColors[tBase + 1] = 0
+              trailColors[tBase + 2] = 0
+              trailColors[tBase + 3] = colors[index * 3] * fade
+              trailColors[tBase + 4] = colors[index * 3 + 1] * fade
+              trailColors[tBase + 5] = colors[index * 3 + 2] * fade
+            } else {
+              trailPositions[tBase] = hx
+              trailPositions[tBase + 1] = hy
+              trailPositions[tBase + 2] = 0
+              trailPositions[tBase + 3] = hx
+              trailPositions[tBase + 4] = hy
+              trailPositions[tBase + 5] = 0
+              trailColors[tBase] = 0
+              trailColors[tBase + 1] = 0
+              trailColors[tBase + 2] = 0
+              trailColors[tBase + 3] = 0
+              trailColors[tBase + 4] = 0
+              trailColors[tBase + 5] = 0
+            }
+          }
+          dustSystem.points.geometry.getAttribute('position').needsUpdate = true
+          dustSystem.points.geometry.getAttribute('aAlpha').needsUpdate = true
+          dustSystem.points.geometry.getAttribute('aSizeMul').needsUpdate = true
+          dustSystem.trails.geometry.getAttribute('position').needsUpdate = true
+          dustSystem.trails.geometry.getAttribute('color').needsUpdate = true
+          // Opening bloom (J-Pet): a gold glow that swells with the
+          // spiral across the timeline's first 1.9s and is gone before
+          // the burst ends — on the return trip the same function of τ
+          // makes it reappear, contracting, as the motes coalesce.
+          const bloomMaterial = dustSystem.bloom.material as THREE.SpriteMaterial
+          if (tau < 1.9) {
+            const bk = tau / 1.9
+            const bloomR = 0.68 + 2.45 * (1 - Math.pow(1 - bk, 3))
+            dustSystem.bloom.scale.set(bloomR * 2, bloomR * 2, 1)
+            bloomMaterial.opacity = 0.3 * Math.sin(Math.min(1, bk * 1.12) * Math.PI)
+          } else {
+            bloomMaterial.opacity = 0
+          }
+        } else {
+          dustSystem.group.visible = false
         }
-        positions.needsUpdate = true
       }
       const pointerOverUi = !!activeGesture?.pointerScreen && !!isGesturePointerOverUiRef.current?.(activeGesture.pointerScreen)
       if (summonActive && summonStage === 'drawing' && !viewerActive && activeGesture?.activeGesture === 'pointer' && activeGesture.pointerScreen && !gesturePointerBlockedRef.current && !pointerOverUi) {
@@ -4145,8 +4544,8 @@ export default function KnowledgeGraph3D({
       starfieldsRef.current.forEach((field) => {
         if (!resettingBackground) field.rotation.y += field.userData.drift * (viewerActive ? 0.18 : 1)
         const material = field.material as THREE.PointsMaterial
-        material.size = (field.userData.baseSize ?? material.size) * (1 + warpPeak * 1.35)
-        material.opacity = (field.userData.baseOpacity ?? material.opacity) * (1 + warpPeak * 0.2)
+        material.size = field.userData.baseSize ?? material.size
+        material.opacity = field.userData.baseOpacity ?? material.opacity
         const colorAttribute = field.geometry.getAttribute('color') as THREE.BufferAttribute
         const colors = colorAttribute.array as Float32Array
         const baseColors = field.geometry.userData.baseColors as Float32Array
@@ -4752,9 +5151,9 @@ export default function KnowledgeGraph3D({
         if (mesh) {
           mesh.updateWorldMatrix(true, false)
           camera.updateMatrixWorld()
-          const world = new THREE.Vector3()
+          const world = resultTargetWorldScratch
           mesh.getWorldPosition(world)
-          const projected = world.clone().project(camera)
+          const projected = resultTargetProjectedScratch.copy(world).project(camera)
           const canvasRect = renderer.domElement.getBoundingClientRect()
           const x = canvasRect.left + (projected.x * 0.5 + 0.5) * canvasRect.width
           const y = canvasRect.top + (-projected.y * 0.5 + 0.5) * canvasRect.height
@@ -4770,7 +5169,7 @@ export default function KnowledgeGraph3D({
       }
       renderer.autoClear = true
       if (summonActive && summonStage !== 'setup' && lensHoles.length > 0) {
-        const bufferSize = renderer.getDrawingBufferSize(new THREE.Vector2())
+        const bufferSize = renderer.getDrawingBufferSize(lensBufferSizeScratch)
         if (blackHoleLensTarget.width !== bufferSize.x || blackHoleLensTarget.height !== bufferSize.y) {
           blackHoleLensTarget.setSize(bufferSize.x, bufferSize.y)
         }
@@ -4891,10 +5290,15 @@ export default function KnowledgeGraph3D({
       summonBlackHoleParticlesRef.current = null
       renderer.dispose()
       cometsRef.current.forEach(disposeComet)
-      if (warpStreaksRef.current) {
-        warpStreaksRef.current.geometry.dispose()
-        ;(warpStreaksRef.current.material as THREE.Material).dispose()
-        warpStreaksRef.current = null
+      if (stardustRef.current) {
+        const system = stardustRef.current
+        system.points.geometry.dispose()
+        ;(system.points.material as THREE.Material).dispose()
+        system.trails.geometry.dispose()
+        ;(system.trails.material as THREE.Material).dispose()
+        ;(system.bloom.material as THREE.Material).dispose()
+        system.texture.dispose()
+        stardustRef.current = null
       }
       mount.removeChild(renderer.domElement)
     }
