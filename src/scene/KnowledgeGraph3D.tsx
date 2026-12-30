@@ -57,7 +57,13 @@ type Props = {
   onClearSelection: () => void
   immersive?: boolean
   nebulaTheme: NebulaTheme
-  appMode?: 'universe' | 'transition-to-summon' | 'summon' | 'transition-to-universe'
+  appMode?: 'universe' | 'summon'
+  // Summon transition lifecycle (v1.2.1): appMode is now ONLY the
+  // settled scene mode and flips mid-transition under the blur cover;
+  // this prop carries the transition itself — set when the ride
+  // starts, cleared when it completes — so the scene can run the
+  // stardust + blur envelope across the flip.
+  summonTransitionDirection?: 'enter' | 'exit'
   summonStage?: 'setup' | 'deploying' | 'drawing'
   summonStars?: SummonStar[]
   selectedSummonStarId?: string
@@ -2298,16 +2304,27 @@ const createComet = (texture: THREE.Texture) => {
 // j-pet v90): ~530 glowing motes spiral out along three galactic arms —
 // inner motes orbit faster than outer ones, the arms trail behind, the
 // bright core motes burst first — then the whole cloud breaks free with
-// its tangential inertia and streams outward trailing light, ~4.6s end
-// to end. Two deliberate departures from the J-Pet original: (1) its
-// upward "return to the sky" current is NOT ported — J-Space already
-// floats in the star sea, so the bloom is a radial spiral around the
-// summon star with a slight disc tilt and no privileged direction;
-// (2) every pose is a closed-form function of the timeline τ, so the
-// return trip plays the identical timeline backwards (convergence)
-// through the same evaluator, and the per-frame loop allocates nothing.
+// its tangential inertia and streams outward trailing light. Two
+// deliberate departures from the J-Pet original: (1) its upward "return
+// to the sky" current is NOT ported — J-Space already floats in the
+// star sea, so the bloom is a radial spiral around the summon star
+// with a slight disc tilt and no privileged direction; (2) every pose
+// is a closed-form function of the timeline τ, so the return trip
+// plays the identical timeline backwards (convergence) through the
+// same evaluator, and the per-frame loop allocates nothing.
+//
+// v1.2.1 (Jimmy's ruling after watching v1.2.0 live): the 4.6s slow
+// spiral read as sluggish — the timeline is re-authored as a firework:
+// near-simultaneous ignition, peak velocity at the start, arms flung
+// open in ~0.3s, long trails, gone in ~1.15s. And the scene switch no
+// longer waits for the particles to finish: App flips the mode at
+// SUMMON_TRANSITION_SWITCH_MS, mid-burst, while the frame loop drives
+// the house motion-blur envelope (applyFocusMotionBlur, the same
+// mechanism as the focus flights) to its peak over the switch point —
+// the cut happens inside the blur + dust cloud and is never seen.
 // ---------------------------------------------------------------------------
-export const SUMMON_TRANSITION_MS = 4600
+export const SUMMON_TRANSITION_MS = 1150
+export const SUMMON_TRANSITION_SWITCH_MS = 600
 const STARDUST_TOTAL_S = SUMMON_TRANSITION_MS / 1000
 const STARDUST_MAIN_COUNT = 460
 const STARDUST_CORE_COUNT = 72
@@ -2373,22 +2390,28 @@ const buildStardustParams = (): StardustParams => {
     const ang0 = rand() < 0.72
       ? arm * ((Math.PI * 2) / 3) - rad0 * 2.25 + (rand() * 2 - 1) * (0.1 + rad0 * 0.16)
       : rand() * Math.PI * 2
-    const spiralDur = core ? 1.08 + rand() * 0.34 : 1.4 + rand() * 0.5
-    const delay = core ? 0.15 + rand() * 0.28 : rad0 * 0.45 + rand() * 0.25
-    const burstMin = core ? 186 : 78 + rad0 * 74
-    const burstMax = core ? 302 : 138 + rad0 * 96
+    // Firework authoring (v1.2.1): ignition is near-simultaneous (the
+    // core lights first, main motes within ~0.09s), the spiral phase
+    // is a quick ~0.2-0.4s twist at raised omega/grow so the three
+    // arms still read as they fling open, and burst speeds run ~2.4x
+    // the old spiral's so the cloud covers its distance in the short
+    // free-flight window and the trails stretch.
+    const spiralDur = core ? 0.2 + rand() * 0.08 : 0.26 + rand() * 0.14
+    const delay = core ? rand() * 0.03 : rad0 * 0.05 + rand() * 0.04
+    const burstMin = core ? 430 : 180 + rad0 * 170
+    const burstMax = core ? 700 : 320 + rad0 * 220
     params.rad0[index] = rad0
     params.ang0[index] = ang0
-    params.omega[index] = (2.05 + rand() * 0.7) * (1.18 - rad0 * 0.38)
-    params.grow[index] = 0.34 + rand() * 0.28 + rad0 * 0.06
+    params.omega[index] = (3.1 + rand() * 1.1) * (1.18 - rad0 * 0.38)
+    params.grow[index] = 0.52 + rand() * 0.42 + rad0 * 0.09
     params.spiralDur[index] = spiralDur
     params.delay[index] = delay
     params.burst[index] = (burstMin + rand() * (burstMax - burstMin)) / STARDUST_REF_DISC_PX
     // Life is clamped so the very last mote has faded by the timeline
-    // end (the mode flips at exactly STARDUST_TOTAL_S).
+    // end (the transition completes at exactly STARDUST_TOTAL_S).
     params.life[index] = Math.min(
-      spiralDur + 1.9 + rand() * 1.05,
-      STARDUST_TOTAL_S - delay - 0.12,
+      spiralDur + 0.6 + rand() * 0.26,
+      STARDUST_TOTAL_S - delay - 0.05,
     )
     params.sizeSeed[index] = sizeFor(core)
     params.phase[index] = rand() * Math.PI * 2
@@ -2452,7 +2475,7 @@ const stardustPose = (params: StardustParams, index: number, tau: number, elapse
     y = by + (vy * (1 - Math.exp(-0.1 * s))) / 0.1
   }
   const k = lt / life
-  const fadeIn = Math.min(1, lt / 0.16)
+  const fadeIn = Math.min(1, lt / 0.05)
   const fadeOut = k < 0.62 ? 1 : 1 - (k - 0.62) / 0.38
   out.x = x
   out.y = y
@@ -2656,6 +2679,7 @@ export default function KnowledgeGraph3D({
   immersive = false,
   nebulaTheme,
   appMode = 'universe',
+  summonTransitionDirection,
   summonStage = 'setup',
   summonStars = [],
   selectedSummonStarId,
@@ -2699,12 +2723,19 @@ export default function KnowledgeGraph3D({
   const summonBlackHoleStateRef = useRef<Array<{ intensity: number; bornAt: number }>>([])
   const lastSummonResultTargetRef = useRef<{ x: number; y: number } | undefined>(undefined)
   const linkObjectsRef = useRef<THREE.Object3D[]>([])
+  // Item A (v1.2.1): per-node cache of built selection sets. A set is
+  // deterministic for a given data/layout, so it is built at most once
+  // and afterwards only attached/detached — selection changes no
+  // longer pay geometry/material construction on the click path. The
+  // structure effect disposes the whole cache when data/layout change.
+  const selectionCacheRef = useRef(new Map<string, { links: THREE.Object3D[]; effects: THREE.Object3D[]; halos: THREE.Object3D[] }>())
   const starfieldsRef = useRef<THREE.Points[]>([])
   const nebulaRef = useRef<THREE.Sprite[]>([])
   const atmosphereNebulaRef = useRef<THREE.Sprite[]>([])
   const backgroundFlaresRef = useRef<THREE.Sprite[]>([])
   const stardustRef = useRef<StardustSystem | null>(null)
-  const stardustTransitionRef = useRef({ active: false, startedAt: 0, direction: 1 })
+  const stardustTransitionRef = useRef({ active: false, startedAt: 0, direction: 1, blurApplied: false })
+  const summonTransitionDirectionRef = useRef<'enter' | 'exit' | undefined>(undefined)
   // Stardust colour pool (J-Pet weighting): solar golds anchor the
   // palette, two of seven slots ride the ACTIVE nebula theme (preset or
   // the user's custom star-sea colours), white and pale gold carry the
@@ -3077,7 +3108,15 @@ export default function KnowledgeGraph3D({
 
   useLayoutEffect(() => {
     const previousMode = appModeRef.current
-    if (appMode === 'transition-to-summon' && previousMode === 'universe') {
+    const previousTransitionDirection = summonTransitionDirectionRef.current
+    summonTransitionDirectionRef.current = summonTransitionDirection
+    // v1.2.1: the universe snapshot is captured when the ENTRY ride
+    // starts (direction flips on, mode still 'universe') — the focus
+    // flight is still ahead of the camera at that point, exactly as
+    // when this ran on the old 'transition-to-summon' mode change —
+    // and restored when the mode flips back to 'universe' at the
+    // exit ride's covered switch point.
+    if (summonTransitionDirection === 'enter' && previousTransitionDirection === undefined) {
       const camera = cameraRef.current
       const group = groupRef.current
       if (camera && group) {
@@ -3094,9 +3133,7 @@ export default function KnowledgeGraph3D({
           flareScales: backgroundFlaresRef.current.map((sprite) => sprite.scale.clone()),
         }
       }
-    } else if (appMode === 'transition-to-universe' && previousMode === 'summon') {
-      restoreUniverseSnapshot()
-    } else if (appMode === 'universe' && previousMode === 'transition-to-universe') {
+    } else if (appMode === 'universe' && previousMode === 'summon') {
       restoreUniverseSnapshot()
     }
     appModeRef.current = appMode
@@ -3107,7 +3144,11 @@ export default function KnowledgeGraph3D({
       summonParkedStarIdRef.current = undefined
     } else if (selectedSummonStarId) {
       summonParkedStarIdRef.current = undefined
-    } else if (previousSelectedSummonStarId) {
+    } else if (previousSelectedSummonStarId && !summonTransitionDirection) {
+      // Not while the exit ride is starting: exitSummon clears the
+      // selection as the ride begins, and the star must not park
+      // itself for the ride out (it never did when the mode flipped
+      // away in the same commit).
       summonParkedStarIdRef.current = previousSelectedSummonStarId
     }
     armedSummonStarIdRef.current = armedSummonStarId
@@ -3736,15 +3777,22 @@ export default function KnowledgeGraph3D({
     // First-draw warmup: the fist black hole's part sets are built lazily
     // on first use, and that first frame also pays every shader compile,
     // the noise-texture upload, the flow-particle buffer upload and the
-    // lens target's full-size allocation - the one-beat hitch Jimmy feels
-    // on the first draw only. Pay it all here instead: the moment summon
-    // mode is entered (inside the 4.6s stardust transition in the real app),
-    // render the full black-hole stack plus the lens pass once into an
-    // offscreen target, then park every part back to hidden. Nothing is
-    // presented to the canvas, and no visual spec changes.
-    let blackHoleWarmupDone = false
-    const runSummonBlackHoleWarmup = () => {
-      ensureSummonBlackHoleParts(2)
+    // lens target's full-size allocation. Until v1.2.0 the whole bill
+    // was paid in ONE frame the moment summon mode was entered — a
+    // ~1s single-frame block sitting on the selection/commit path.
+    // v1.2.1 (item A): the same work is sliced into steps and run one
+    // step per frame during the first idle frames after mount (behind
+    // the intro, in the real app), so no single frame — and no click —
+    // ever pays it whole. If summon mode is somehow entered before
+    // the steps finish, the remainder still runs at once as a fallback
+    // (the old behaviour), so a first draw can never meet a cold stack.
+    // Each render step parks every part back to hidden before the
+    // frame presents; nothing is presented to the canvas, and no
+    // visual spec changes.
+    let blackHoleWarmupStep = 0
+    const BLACK_HOLE_WARMUP_STEPS = 4
+    let warmupHoles: Array<{ x: number; y: number; radius: number; strength: number }> = []
+    const placeWarmupParts = () => {
       const clientWidth = Math.max(1, renderer.domElement.clientWidth)
       const clientHeight = Math.max(1, renderer.domElement.clientHeight)
       const portraitScale = clientHeight > clientWidth ? 0.8 : 1
@@ -3767,7 +3815,7 @@ export default function KnowledgeGraph3D({
         part.quaternion.copy(camera.quaternion)
         return (82 * occlusion.scale / clientHeight) * 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)) * distance * portraitScale
       }
-      const holes: Array<{ x: number; y: number; radius: number; strength: number }> = []
+      warmupHoles = []
       summonBlackHoleDistortionRef.current.forEach((distortion, index) => {
         const occlusion = dummyOcclusions[index]
         if (!occlusion) return
@@ -3785,7 +3833,7 @@ export default function KnowledgeGraph3D({
         const worldRadius = placePart(core, occlusion)
         const effectiveRadius = worldRadius * (1 - summonBlackHoleParams.coreShrinkWithGrip * intensity)
         core.scale.setScalar(effectiveRadius)
-        holes.push({
+        warmupHoles.push({
           x: occlusion.point.x / clientWidth,
           y: 1 - occlusion.point.y / clientHeight,
           radius: effectiveRadius / (48 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5))),
@@ -3844,39 +3892,10 @@ export default function KnowledgeGraph3D({
           material.uniforms.uGroupScale.value = effectiveRadius
         })
       })
-      // Lens pass, offscreen: resize pays the full-size (MSAA) target
-      // allocation, the scene render + lens quad render compile the lens
-      // program - the same work the first real fist frame used to pay.
-      const bufferSize = renderer.getDrawingBufferSize(new THREE.Vector2())
-      if (blackHoleLensTarget.width !== bufferSize.x || blackHoleLensTarget.height !== bufferSize.y) {
-        blackHoleLensTarget.setSize(bufferSize.x, bufferSize.y)
-      }
-      const warmTarget = new THREE.WebGLRenderTarget(256, 256)
-      const previousTarget = renderer.getRenderTarget()
-      const previousAutoClear = renderer.autoClear
-      renderer.autoClear = true
-      renderer.setRenderTarget(blackHoleLensTarget)
-      renderer.render(scene, camera)
-      const holeUniforms = blackHoleLensMaterial.uniforms.uHoles.value as THREE.Vector4[]
-      for (let holeIndex = 0; holeIndex < holeUniforms.length; holeIndex += 1) {
-        const hole = holes[holeIndex]
-        if (hole) holeUniforms[holeIndex].set(hole.x, hole.y, hole.radius, hole.strength)
-        else holeUniforms[holeIndex].set(0, 0, 0, 0)
-      }
-      blackHoleLensMaterial.uniforms.uAspect.value = clientWidth / clientHeight
-      renderer.setRenderTarget(warmTarget)
-      renderer.render(blackHoleLensScene, blackHoleLensCamera)
-      renderer.autoClear = false
-      renderer.render(blackHoleBackScene, camera)
-      renderer.clearDepth()
-      renderer.render(blackHoleScene, camera)
-      renderer.clearDepth()
-      renderer.render(blackHoleForegroundScene, camera)
-      renderer.autoClear = previousAutoClear
-      renderer.setRenderTarget(previousTarget)
-      warmTarget.dispose()
-      // Park every warmed part back to hidden before this frame presents;
-      // the frame loop owns part visibility from here on.
+    }
+    const parkWarmupParts = () => {
+      // Park every warmed part back to hidden before the frame
+      // presents; the frame loop owns part visibility from here on.
       summonBlackHoleDistortionRef.current.forEach((part) => { part.visible = false })
       summonBlackHoleCoreRef.current.forEach((part) => { part.visible = false })
       summonBlackHolePhotonRingRef.current.forEach((part) => { part.visible = false })
@@ -3884,9 +3903,72 @@ export default function KnowledgeGraph3D({
       summonBlackHoleFrontAccretionRef.current.forEach((part) => { part.visible = false })
       summonBlackHoleFlowRef.current.forEach((part) => { part.visible = false })
     }
+    // One slice of the warmup per call — see the header note above.
+    const runBlackHoleWarmupStep = () => {
+      if (blackHoleWarmupStep === 0) {
+        ensureSummonBlackHoleParts(1)
+      } else if (blackHoleWarmupStep === 1) {
+        ensureSummonBlackHoleParts(2)
+      } else if (blackHoleWarmupStep === 2) {
+        // Lens pass part 1, offscreen: resize pays the full-size
+        // (MSAA) target allocation and the scene render compiles the
+        // black-hole stack's programs in the main-scene context.
+        placeWarmupParts()
+        const bufferSize = renderer.getDrawingBufferSize(new THREE.Vector2())
+        if (blackHoleLensTarget.width !== bufferSize.x || blackHoleLensTarget.height !== bufferSize.y) {
+          blackHoleLensTarget.setSize(bufferSize.x, bufferSize.y)
+        }
+        const previousTarget = renderer.getRenderTarget()
+        const previousAutoClear = renderer.autoClear
+        renderer.autoClear = true
+        renderer.setRenderTarget(blackHoleLensTarget)
+        renderer.render(scene, camera)
+        renderer.autoClear = previousAutoClear
+        renderer.setRenderTarget(previousTarget)
+        parkWarmupParts()
+      } else if (blackHoleWarmupStep === 3) {
+        // Lens pass part 2: the lens quad + the three black-hole
+        // sub-scene renders compile their programs.
+        placeWarmupParts()
+        const clientWidth = Math.max(1, renderer.domElement.clientWidth)
+        const clientHeight = Math.max(1, renderer.domElement.clientHeight)
+        const warmTarget = new THREE.WebGLRenderTarget(256, 256)
+        const previousTarget = renderer.getRenderTarget()
+        const previousAutoClear = renderer.autoClear
+        const holeUniforms = blackHoleLensMaterial.uniforms.uHoles.value as THREE.Vector4[]
+        for (let holeIndex = 0; holeIndex < holeUniforms.length; holeIndex += 1) {
+          const hole = warmupHoles[holeIndex]
+          if (hole) holeUniforms[holeIndex].set(hole.x, hole.y, hole.radius, hole.strength)
+          else holeUniforms[holeIndex].set(0, 0, 0, 0)
+        }
+        blackHoleLensMaterial.uniforms.uAspect.value = clientWidth / clientHeight
+        renderer.autoClear = true
+        renderer.setRenderTarget(warmTarget)
+        renderer.render(blackHoleLensScene, blackHoleLensCamera)
+        renderer.autoClear = false
+        renderer.render(blackHoleBackScene, camera)
+        renderer.clearDepth()
+        renderer.render(blackHoleScene, camera)
+        renderer.clearDepth()
+        renderer.render(blackHoleForegroundScene, camera)
+        renderer.autoClear = previousAutoClear
+        renderer.setRenderTarget(previousTarget)
+        warmTarget.dispose()
+        parkWarmupParts()
+      }
+      blackHoleWarmupStep += 1
+    }
+    // Fallback: finish every remaining step at once (the pre-v1.2.1
+    // behaviour) — used only if summon mode arrives before the idle
+    // stepping got there.
+    const runSummonBlackHoleWarmup = () => {
+      while (blackHoleWarmupStep < BLACK_HOLE_WARMUP_STEPS) runBlackHoleWarmupStep()
+    }
 
+    let animateFrameCount = 0
     const animate = () => {
       frame = requestAnimationFrame(animate)
+      animateFrameCount += 1
       const nowMs = performance.now()
       const deltaTimeMs = nowMs - lastFrameMs
       lastFrameMs = nowMs
@@ -3969,9 +4051,12 @@ export default function KnowledgeGraph3D({
       // always win; the touch/mouse hole only exists while no gesture
       // hole does, so the two input paths can never double-summon.
       const gestureOcclusions = summonBlackHoleOcclusionsRef.current
-      if (!blackHoleWarmupDone && (appModeRef.current === 'summon' || appModeRef.current === 'transition-to-summon')) {
-        blackHoleWarmupDone = true
-        runSummonBlackHoleWarmup()
+      if (blackHoleWarmupStep < BLACK_HOLE_WARMUP_STEPS) {
+        // Item A (v1.2.1): one warmup slice per frame during the
+        // opening idle frames; the one-shot fallback fires only if
+        // summon mode arrives first.
+        if (appModeRef.current === 'summon') runSummonBlackHoleWarmup()
+        else if (animateFrameCount > 4) runBlackHoleWarmupStep()
       }
       const touchOcclusion = updateTouchBlackHole(time)
       const blackHoleOcclusions = gestureOcclusions.length > 0
@@ -4099,7 +4184,7 @@ export default function KnowledgeGraph3D({
       const summonActive = appModeRef.current === 'summon'
       const summonStage = summonStageRef.current
       const summonDeploying = summonActive && summonStage === 'deploying'
-      const transitionActive = appModeRef.current === 'transition-to-summon' || appModeRef.current === 'transition-to-universe'
+      const transitionActive = summonTransitionDirectionRef.current !== undefined
       const summonGroup = summonGroupRef.current
       group.visible = !summonActive
       if (summonGroup) summonGroup.visible = summonActive && summonStage !== 'setup'
@@ -4317,11 +4402,27 @@ export default function KnowledgeGraph3D({
       if (transitionActive && !dust.active) {
         dust.active = true
         dust.startedAt = nowMs
-        dust.direction = appModeRef.current === 'transition-to-universe' ? -1 : 1
+        dust.direction = summonTransitionDirectionRef.current === 'exit' ? -1 : 1
         if (dustSystem) assignStardustColors(dustSystem)
       } else if (!transitionActive && dust.active) {
         dust.active = false
         if (dustSystem) dustSystem.group.visible = false
+        if (dust.blurApplied) {
+          dust.blurApplied = false
+          clearFocusMotionBlur(mount)
+        }
+      }
+      if (dust.active) {
+        // Motion-blur cover for the mid-transition scene switch
+        // (v1.2.1): the house envelope (sin over the transition, the
+        // same applyFocusMotionBlur the focus flights use) peaks at
+        // the switch point App flips the mode at, so the cut lands
+        // inside peak blur + the densest dust and is never seen. This
+        // block runs after every other blur writer in the frame, so
+        // the envelope owns the mount while the transition plays.
+        const blurProgress = THREE.MathUtils.clamp((nowMs - dust.startedAt) / SUMMON_TRANSITION_MS, 0, 1)
+        applyFocusMotionBlur(mount, blurProgress, 4.2, 1.035)
+        dust.blurApplied = true
       }
       if (dust.active && dustSystem) {
         const summonMesh = nodeMeshesRef.current.get(SUMMON_NODE_ID)
@@ -4400,12 +4501,12 @@ export default function KnowledgeGraph3D({
           dustSystem.trails.geometry.getAttribute('position').needsUpdate = true
           dustSystem.trails.geometry.getAttribute('color').needsUpdate = true
           // Opening bloom (J-Pet): a gold glow that swells with the
-          // spiral across the timeline's first 1.9s and is gone before
+          // burst across the timeline's first 0.55s and is gone before
           // the burst ends — on the return trip the same function of τ
           // makes it reappear, contracting, as the motes coalesce.
           const bloomMaterial = dustSystem.bloom.material as THREE.SpriteMaterial
-          if (tau < 1.9) {
-            const bk = tau / 1.9
+          if (tau < 0.55) {
+            const bk = tau / 0.55
             const bloomR = 0.68 + 2.45 * (1 - Math.pow(1 - bk, 3))
             dustSystem.bloom.scale.set(bloomR * 2, bloomR * 2, 1)
             bloomMaterial.opacity = 0.3 * Math.sin(Math.min(1, bk * 1.12) * Math.PI)
@@ -4417,7 +4518,7 @@ export default function KnowledgeGraph3D({
         }
       }
       const pointerOverUi = !!activeGesture?.pointerScreen && !!isGesturePointerOverUiRef.current?.(activeGesture.pointerScreen)
-      if (summonActive && summonStage === 'drawing' && !viewerActive && activeGesture?.activeGesture === 'pointer' && activeGesture.pointerScreen && !gesturePointerBlockedRef.current && !pointerOverUi) {
+      if (summonActive && summonStage === 'drawing' && !transitionActive && !viewerActive && activeGesture?.activeGesture === 'pointer' && activeGesture.pointerScreen && !gesturePointerBlockedRef.current && !pointerOverUi) {
         const hitId = getScreenSummonHit(activeGesture.pointerScreen, summonMeshesRef.current, camera, renderer)
         if (hitId) {
           const mesh = summonMeshesRef.current.get(hitId)
@@ -4501,7 +4602,7 @@ export default function KnowledgeGraph3D({
         dwellRef.current = { since: 0, triggeredAt: dwellRef.current.triggeredAt, armed: true }
         if (dwellFeedbackRef.current) dwellFeedbackRef.current.visible = false
       }
-      if (summonActive && summonStage === 'drawing') {
+      if (summonActive && summonStage === 'drawing' && !transitionActive) {
         const selectedSummonId = selectedSummonStarIdRef.current
         const armedSummonId = armedSummonStarIdRef.current
         if (selectedSummonId && !armedSummonId) {
@@ -5360,6 +5461,24 @@ export default function KnowledgeGraph3D({
     graphDustMaterialsRef.current = []
     labelSpritesRef.current = []
     relatedHalosRef.current = []
+    // Selection-set cache invalidation (item A): cached sets bake
+    // this data/layout's positions, so a structural rebuild disposes
+    // them all; the selection effect below then rebuilds on demand.
+    selectionCacheRef.current.forEach((set) => {
+      const disposeCached = (object: THREE.Object3D) => {
+        const dots = object.userData.energyDots as THREE.Mesh[] | undefined
+        dots?.forEach((dot) => {
+          dot.geometry?.dispose()
+          ;(dot.material as THREE.Material | undefined)?.dispose()
+        })
+        if (!(object instanceof THREE.Sprite)) (object as THREE.Mesh).geometry?.dispose()
+        ;((object as THREE.Mesh).material as THREE.Material | undefined)?.dispose()
+      }
+      set.links.forEach(disposeCached)
+      set.effects.forEach(disposeCached)
+      set.halos.forEach(disposeCached)
+    })
+    selectionCacheRef.current.clear()
     // Prune cached surfaces for nodes that left the graph. The cache
     // key carries the theme id (see getNodeCelestialSurface) - the
     // alive set must use the SAME key format or every cached surface
@@ -5814,29 +5933,28 @@ export default function KnowledgeGraph3D({
   // surfaces, labels, dust, markers) is selection-independent and
   // builds once per data/layout change; a selection change used to
   // re-run that whole build (seconds of JS per click). This effect
-  // only tears down and rebuilds the small selection-owned set:
-  // related link highlights, the selected node's halo / wake flare /
-  // ring, related halos, and the content-flare texture swap. It is
-  // declared after the structure effect so a data change rebuilds the
-  // structure first, then this layer re-applies on top.
+  // owns the small selection-only set: related link highlights, the
+  // selected node's halo / wake flare / ring, related halos, and the
+  // content-flare texture swap. It is declared after the structure
+  // effect so a data change rebuilds the structure first, then this
+  // layer re-applies on top.
+  // Item A (v1.2.1): the set is built at most once per node per
+  // data/layout and cached; switching selection only detaches the old
+  // set into the cache and attaches the new one — no geometry or
+  // material construction remains on the click path.
   useEffect(() => {
     const group = groupRef.current
     if (!group) return
-    const disposeObject = (object: THREE.Object3D) => {
-      group.remove(object)
-      if (!(object instanceof THREE.Sprite)) (object as THREE.Mesh).geometry?.dispose()
-      const material = (object as THREE.Mesh).material as THREE.Material | undefined
-      material?.dispose()
-    }
-    linkObjectsRef.current.forEach((object) => {
+    const detachObject = (object: THREE.Object3D) => {
       const dots = object.userData.energyDots as THREE.Mesh[] | undefined
-      dots?.forEach((dot) => disposeObject(dot))
-      disposeObject(object)
-    })
+      dots?.forEach((dot) => group.remove(dot))
+      group.remove(object)
+    }
+    linkObjectsRef.current.forEach(detachObject)
     linkObjectsRef.current = []
-    selectedEffectsRef.current.forEach((object) => disposeObject(object))
+    selectedEffectsRef.current.forEach(detachObject)
     selectedEffectsRef.current = []
-    relatedHalosRef.current.forEach((object) => disposeObject(object))
+    relatedHalosRef.current.forEach(detachObject)
     relatedHalosRef.current = []
     // Content-flare texture: the selected node's flare wears the soft
     // disc, every other node's the star flare (the structure build
@@ -5849,6 +5967,34 @@ export default function KnowledgeGraph3D({
       if (material.map !== target) material.map = target
     })
     if (!selectedId) return
+    const cachedSelection = selectionCacheRef.current.get(selectedId)
+    if (cachedSelection) {
+      // Re-attach verbatim; only the link intro clocks restart, so
+      // the draw-in / energy-dot animation replays exactly as it did
+      // on the set's first build.
+      const nowSeconds = performance.now() * 0.001
+      cachedSelection.links.forEach((object) => {
+        object.userData.createdAt = nowSeconds
+        const dots = object.userData.energyDots as THREE.Mesh[] | undefined
+        dots?.forEach((dot) => group.add(dot))
+        group.add(object)
+      })
+      cachedSelection.effects.forEach((object) => group.add(object))
+      cachedSelection.halos.forEach((object) => group.add(object))
+      linkObjectsRef.current = cachedSelection.links
+      selectedEffectsRef.current = cachedSelection.effects
+      relatedHalosRef.current = cachedSelection.halos
+      return
+    }
+    const buildingSelection = {
+      links: [] as THREE.Object3D[],
+      effects: [] as THREE.Object3D[],
+      halos: [] as THREE.Object3D[],
+    }
+    linkObjectsRef.current = buildingSelection.links
+    selectedEffectsRef.current = buildingSelection.effects
+    relatedHalosRef.current = buildingSelection.halos
+    selectionCacheRef.current.set(selectedId, buildingSelection)
     const blackHoleNode = data.nodes.find(isBlackHoleNode)
     const blackHoleCenter = blackHoleNode ? layout.get(blackHoleNode.id) : undefined
     const relatedIds = getRelatedIds(data, selectedId)
@@ -7137,7 +7283,7 @@ export default function KnowledgeGraph3D({
       className="graph-canvas"
       ref={mountRef}
       onPointerMove={(event) => {
-        if (appModeRef.current === 'transition-to-summon' || appModeRef.current === 'transition-to-universe' || summonStageRef.current === 'deploying') return
+        if (summonTransitionDirectionRef.current !== undefined || summonStageRef.current === 'deploying') return
         updatePointer(event)
         if (pointerSummonHoldRef.current.active && pointerSummonHoldRef.current.pointerId === event.pointerId) {
           const moved = Math.hypot(event.clientX - pointerSummonHoldRef.current.startX, event.clientY - pointerSummonHoldRef.current.startY)
@@ -7198,7 +7344,7 @@ export default function KnowledgeGraph3D({
         } else requestHover()
       }}
       onPointerDown={(event) => {
-        if (appModeRef.current === 'transition-to-summon' || appModeRef.current === 'transition-to-universe' || summonStageRef.current === 'deploying') return
+        if (summonTransitionDirectionRef.current !== undefined || summonStageRef.current === 'deploying') return
         if (event.pointerType === 'mouse' && (event.buttons & 3) === 3) {
           event.preventDefault()
           beginMousePan(event.clientX, event.clientY)
@@ -7245,7 +7391,7 @@ export default function KnowledgeGraph3D({
         }
       }}
       onPointerUp={(event) => {
-        if (appModeRef.current === 'transition-to-summon' || appModeRef.current === 'transition-to-universe' || summonStageRef.current === 'deploying') return
+        if (summonTransitionDirectionRef.current !== undefined || summonStageRef.current === 'deploying') return
         if (event.pointerType === 'mouse' && mousePanRef.current.consumed) {
           if (event.currentTarget.hasPointerCapture(event.pointerId)) {
             event.currentTarget.releasePointerCapture(event.pointerId)
@@ -7414,7 +7560,7 @@ export default function KnowledgeGraph3D({
         }
       }}
       onTouchStart={(event) => {
-        if (appModeRef.current === 'transition-to-summon' || appModeRef.current === 'transition-to-universe' || summonStageRef.current === 'deploying') return
+        if (summonTransitionDirectionRef.current !== undefined || summonStageRef.current === 'deploying') return
         cancelViewReset()
         if (event.touches.length === 2 && cameraRef.current) {
           const { distance, midpoint } = getTouchMetrics(event.touches)
@@ -7436,7 +7582,7 @@ export default function KnowledgeGraph3D({
         }
       }}
       onTouchMove={(event) => {
-        if (appModeRef.current === 'transition-to-summon' || appModeRef.current === 'transition-to-universe' || summonStageRef.current === 'deploying') return
+        if (summonTransitionDirectionRef.current !== undefined || summonStageRef.current === 'deploying') return
         if (event.touches.length === 1 && touchRef.current.mode === 'rotate') {
           const touch = event.touches[0]
           const dx = touch.clientX - touchRef.current.lastMidpoint.x
@@ -7517,7 +7663,7 @@ export default function KnowledgeGraph3D({
         if (event.touches.length < 2) touchRef.current.mode = 'none'
       }}
       onWheel={(event) => {
-        if (appModeRef.current === 'transition-to-summon' || appModeRef.current === 'transition-to-universe' || summonStageRef.current === 'deploying') return
+        if (summonTransitionDirectionRef.current !== undefined || summonStageRef.current === 'deploying') return
         if (!cameraRef.current) return
         cancelViewReset()
         const viewer = imageViewerRef.current

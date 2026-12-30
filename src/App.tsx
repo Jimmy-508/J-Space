@@ -13,7 +13,7 @@ import { GestureStateMachine } from './gesture/gestureStateMachine'
 import { HandTrackingSession } from './gesture/handTracking'
 import { firestoreKnowledgeRepository } from './repository/firestoreKnowledgeRepository'
 import { knowledgeRepository } from './repository/knowledgeRepository'
-import KnowledgeGraph3D, { SUMMON_TRANSITION_MS, type SummonTouchDrain } from './scene/KnowledgeGraph3D'
+import KnowledgeGraph3D, { SUMMON_TRANSITION_MS, SUMMON_TRANSITION_SWITCH_MS, type SummonTouchDrain } from './scene/KnowledgeGraph3D'
 import type { ImageViewerLoadState } from './scene/ImageContentViewer'
 import {
   DEFAULT_CUSTOM_NEBULA,
@@ -64,7 +64,7 @@ const createStarPoints = (center: ScreenPoint, outerRadius: number, innerRadius:
   }).join(' ')
 
 type SelectionSource = 'touch' | 'mouse' | 'pointerGesture' | 'search' | 'relation' | undefined
-type AppMode = 'universe' | 'transition-to-summon' | 'summon' | 'transition-to-universe'
+type AppMode = 'universe' | 'summon'
 type TransitionTitle = 'summon' | 'universe' | null
 type SummonStage = 'setup' | 'deploying' | 'drawing'
 const SELECT_SOUND_URL = `${import.meta.env.BASE_URL}audio/03_select_confirm.wav`
@@ -405,6 +405,12 @@ export default function App() {
   const [immersive, setImmersive] = useState(false)
   const [controlResetKey, setControlResetKey] = useState(0)
   const [appMode, setAppMode] = useState<AppMode>('universe')
+  // Summon transition lifecycle (v1.2.1): appMode is only the settled
+  // scene mode — it flips mid-ride at the covered switch point — while
+  // this direction state spans the whole ride (start → completion)
+  // and drives the scene's stardust + blur envelope, the input guards
+  // and tap-to-skip.
+  const [summonTransitionDirection, setSummonTransitionDirection] = useState<'enter' | 'exit' | undefined>(undefined)
   const [transitionTitle, setTransitionTitle] = useState<TransitionTitle>(null)
   const [pendingSummonTransition, setPendingSummonTransition] = useState(false)
   const [summonStage, setSummonStage] = useState<SummonStage>('setup')
@@ -440,11 +446,15 @@ export default function App() {
   const orientationResetTimerRef = useRef<number | undefined>(undefined)
   const summonTransitionTimerRef = useRef<number | undefined>(undefined)
   const summonExitTimerRef = useRef<number | undefined>(undefined)
-  // Transition completion bodies, shared by the timers and the
-  // tap-to-skip listener below (v1.2.0: the stardust transition runs
-  // ~4.6s, and a tap during it lands the end state immediately).
+  const summonSwitchTimerRef = useRef<number | undefined>(undefined)
+  // Transition flip + completion bodies, shared by the timers and
+  // the tap-to-skip listener below (a tap during the ride runs the
+  // flip, if it hasn't happened yet, and then the completion —
+  // landing the end state immediately).
   const summonEntryCompleteRef = useRef<(() => void) | undefined>(undefined)
   const summonExitCompleteRef = useRef<(() => void) | undefined>(undefined)
+  const summonEntryFlipRef = useRef<(() => void) | undefined>(undefined)
+  const summonExitFlipRef = useRef<(() => void) | undefined>(undefined)
   const summonDeployTimerRef = useRef<number | undefined>(undefined)
   const summonChargeAudioRef = useRef<string | undefined>(undefined)
   // Touch/mouse black hole origin, reported by the scene during a
@@ -501,7 +511,7 @@ export default function App() {
     [node.title, node.category, node.description, ...(node.tags ?? [])].join(' ').toLowerCase().includes(query.toLowerCase()),
   ).slice(0, 8) : [], [renderedData.nodes, query])
   const isSummonActive = appMode === 'summon'
-  const isTransitioning = appMode === 'transition-to-summon' || appMode === 'transition-to-universe' || pendingSummonTransition
+  const isTransitioning = pendingSummonTransition
   const gesturePointerScreen = gestureStatus.activeGesture === 'pointer' && gestureStatus.pointerPoint
     ? normalizedToCoverViewport(gestureStatus.pointerPoint, videoSize, viewportSize, true)
     : undefined
@@ -617,22 +627,35 @@ export default function App() {
         window.clearTimeout(summonExitTimerRef.current)
         summonExitTimerRef.current = undefined
       }
+      if (summonSwitchTimerRef.current !== undefined) {
+        window.clearTimeout(summonSwitchTimerRef.current)
+        summonSwitchTimerRef.current = undefined
+      }
       const summonAnchor = summonJourneyAnchorRef.current
       if (summonAnchor) {
         startSelectionJourney(node, summonAnchor.color, summonAnchor.point)
       }
       setPendingSummonTransition(true)
       setTransitionTitle('summon')
-      setAppMode('transition-to-summon')
-      const completeEntry = () => {
-        summonTransitionTimerRef.current = undefined
+      setSummonTransitionDirection('enter')
+      // The mode flip is its own step at the covered switch point:
+      // until then the universe scene (and the stardust blooming on
+      // it) stays up; the flip lands inside peak blur + dust.
+      const flipEntry = () => {
+        summonSwitchTimerRef.current = undefined
         setSummonStage('setup')
         setAppMode('summon')
+      }
+      const completeEntry = () => {
+        summonTransitionTimerRef.current = undefined
         setTransitionTitle(null)
         setPendingSummonTransition(false)
+        setSummonTransitionDirection(undefined)
         setControlResetKey((value) => value + 1)
       }
+      summonEntryFlipRef.current = flipEntry
       summonEntryCompleteRef.current = completeEntry
+      summonSwitchTimerRef.current = window.setTimeout(flipEntry, SUMMON_TRANSITION_SWITCH_MS)
       summonTransitionTimerRef.current = window.setTimeout(completeEntry, SUMMON_TRANSITION_MS)
       return
     }
@@ -747,8 +770,13 @@ export default function App() {
     if (summonExitTimerRef.current !== undefined) {
       window.clearTimeout(summonExitTimerRef.current)
     }
-    setPendingSummonTransition(false)
+    if (summonSwitchTimerRef.current !== undefined) {
+      window.clearTimeout(summonSwitchTimerRef.current)
+      summonSwitchTimerRef.current = undefined
+    }
+    setPendingSummonTransition(true)
     setTransitionTitle('universe')
+    setSummonTransitionDirection('exit')
     // Keep the return transition free of the pre-Summon node's focus effect.
     setSelectedId(SUMMON_NODE_ID)
     setFocusId(undefined)
@@ -756,15 +784,20 @@ export default function App() {
     setViewerNodeId(undefined)
     setViewerLoadState('idle')
     setSelectionSource(undefined)
-    setAppMode('transition-to-universe')
     setSelectedSummonStarId(undefined)
     setArmedSummonStarId(undefined)
     setHoldingSummonStarId(undefined)
     setClearingResolved(false)
     summonChargeAudioRef.current = undefined
+    // The summon scene stays up while the stardust converges on it;
+    // the mode flips back at the covered switch point, and the
+    // state cleanup below still lands at the end of the ride.
+    const flipExit = () => {
+      summonSwitchTimerRef.current = undefined
+      setAppMode('universe')
+    }
     const completeExit = () => {
       summonExitTimerRef.current = undefined
-      setAppMode('universe')
       setSummonStage('setup')
       setSummonStars([])
       setSummonResult(undefined)
@@ -772,9 +805,12 @@ export default function App() {
       setSummonResultTarget(undefined)
       setTransitionTitle(null)
       setPendingSummonTransition(false)
+      setSummonTransitionDirection(undefined)
       universeUiSnapshotRef.current = undefined
     }
+    summonExitFlipRef.current = flipExit
     summonExitCompleteRef.current = completeExit
+    summonSwitchTimerRef.current = window.setTimeout(flipExit, SUMMON_TRANSITION_SWITCH_MS)
     summonExitTimerRef.current = window.setTimeout(completeExit, SUMMON_TRANSITION_MS)
   }, [])
 
@@ -963,31 +999,38 @@ export default function App() {
     appModeRef.current = appMode
   }, [appMode])
 
-  // Tap-to-skip (v1.2.0): while a summon transition is playing, any
-  // pointerdown lands its end state immediately — the same completion
-  // body the timer would have run. The listener only exists during
-  // transition modes, and pointerdown precedes the click that starts a
+  // Tap-to-skip: while a summon transition is playing, any
+  // pointerdown lands its end state immediately — the flip (if it
+  // hasn't happened yet) and then the same completion body the
+  // timers would have run. The listener only exists while a ride is
+  // active, and pointerdown precedes the click that starts a
   // transition, so the initiating tap can never skip its own ride.
   useEffect(() => {
-    if (appMode !== 'transition-to-summon' && appMode !== 'transition-to-universe') return
+    if (!summonTransitionDirection) return
     const skip = () => {
-      if (appModeRef.current === 'transition-to-summon') {
+      if (summonSwitchTimerRef.current !== undefined) {
+        window.clearTimeout(summonSwitchTimerRef.current)
+        summonSwitchTimerRef.current = undefined
+      }
+      if (summonTransitionDirection === 'enter') {
         if (summonTransitionTimerRef.current !== undefined) {
           window.clearTimeout(summonTransitionTimerRef.current)
           summonTransitionTimerRef.current = undefined
         }
+        summonEntryFlipRef.current?.()
         summonEntryCompleteRef.current?.()
-      } else if (appModeRef.current === 'transition-to-universe') {
+      } else {
         if (summonExitTimerRef.current !== undefined) {
           window.clearTimeout(summonExitTimerRef.current)
           summonExitTimerRef.current = undefined
         }
+        summonExitFlipRef.current?.()
         summonExitCompleteRef.current?.()
       }
     }
     window.addEventListener('pointerdown', skip)
     return () => window.removeEventListener('pointerdown', skip)
-  }, [appMode])
+  }, [summonTransitionDirection])
 
   useEffect(() => {
     selectedIdRef.current = selectedId
@@ -1371,6 +1414,7 @@ export default function App() {
         immersive={immersive}
         nebulaTheme={activeNebulaTheme}
         appMode={appMode}
+        summonTransitionDirection={summonTransitionDirection}
         summonStage={summonStage}
         summonStars={summonStars}
         selectedSummonStarId={selectedSummonStarId}
@@ -1676,7 +1720,7 @@ export default function App() {
         </section>
       ) : null}
       <SummonControls
-        active={isSummonActive}
+        active={isSummonActive && !isTransitioning}
         stage={summonStage}
         maxNumberInput={summonMaxNumberInput}
         excludedInput={summonExcludedInput}
