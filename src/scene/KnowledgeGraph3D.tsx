@@ -2639,6 +2639,12 @@ const createStardustTransition = (): StardustSystem => {
 const STARDUST_TILT_QUAT = new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.45, 0, 0.18))
 const stardustCenterScratch = new THREE.Vector3()
 const stardustScaleScratch = new THREE.Vector3()
+// Anchor camera for the transition halves that play while appMode is
+// 'summon' (v1.2.3): rebuilt per frame from the universe snapshot, so
+// the dust is framed exactly as the restored universe will frame it.
+const stardustAnchorCamera = new THREE.PerspectiveCamera()
+const stardustLookAtScratch = new THREE.Matrix4()
+const STARDUST_UP = new THREE.Vector3(0, 1, 0)
 const resultTargetWorldScratch = new THREE.Vector3()
 const resultTargetProjectedScratch = new THREE.Vector3()
 const lensBufferSizeScratch = new THREE.Vector2()
@@ -4447,6 +4453,11 @@ export default function KnowledgeGraph3D({
       }
       const dust = stardustTransitionRef.current
       const dustSystem = stardustRef.current
+      // The camera the dust is anchored through this frame. While the
+      // ride runs under appMode 'summon' the positioning block below
+      // swaps in the snapshot anchor camera (v1.2.3); the overlay pass
+      // at the end of the frame renders through this same camera.
+      let dustAnchorCamera: THREE.PerspectiveCamera = camera
       if (transitionActive && !dust.active) {
         dust.active = true
         dust.startedAt = nowMs
@@ -4481,7 +4492,35 @@ export default function KnowledgeGraph3D({
           const elapsed = THREE.MathUtils.clamp((nowMs - dust.startedAt) / 1000, 0, STARDUST_TOTAL_S)
           const tau = dust.direction === 1 ? elapsed : STARDUST_TOTAL_S - elapsed
 
-          summonMesh.getWorldPosition(stardustCenterScratch)
+          // Anchor source (v1.2.3 fix): while the ride runs under
+          // appMode 'summon' — the exit's pre-flip half, the entry's
+          // post-flip half — the live camera frames the SUMMON scene,
+          // so anchoring the dust to the node's world position through
+          // it projected the disc wherever that point happens to land
+          // in summon framing (in Jimmy's recording the return ring
+          // converged on empty space below the ball, then the flip
+          // snapped it onto the ball). The anchor for those frames is
+          // the universe snapshot instead: the camera position/target
+          // and group rotation restoreUniverseSnapshot() will put back
+          // at the flip. The graph group carries rotation only, so the
+          // restored world position is the snapshot rotation applied
+          // to the mesh's local position — the dust then sits on the
+          // ball's screen position for the whole ride, and the flip
+          // changes nothing under it.
+          const snapshot = universeSnapshotRef.current
+          let anchorCamera: THREE.PerspectiveCamera = camera
+          if (appModeRef.current === 'summon' && snapshot) {
+            stardustAnchorCamera.position.copy(snapshot.cameraPosition)
+            stardustLookAtScratch.lookAt(snapshot.cameraPosition, snapshot.cameraTarget, STARDUST_UP)
+            stardustAnchorCamera.quaternion.setFromRotationMatrix(stardustLookAtScratch)
+            stardustAnchorCamera.projectionMatrix.copy(camera.projectionMatrix)
+            stardustAnchorCamera.projectionMatrixInverse.copy(camera.projectionMatrixInverse)
+            anchorCamera = stardustAnchorCamera
+            stardustCenterScratch.copy(summonMesh.position).applyEuler(snapshot.groupRotation)
+          } else {
+            summonMesh.getWorldPosition(stardustCenterScratch)
+          }
+          dustAnchorCamera = anchorCamera
           summonMesh.getWorldScale(stardustScaleScratch)
           // Disc radius: J-Pet's motes spawn across the body ellipse
           // (rx ≈ 0.88 × body radius); the summon body radius is 0.52,
@@ -4490,10 +4529,10 @@ export default function KnowledgeGraph3D({
           const dustGroup = dustSystem.group
           dustGroup.visible = true
           dustGroup.position.copy(stardustCenterScratch)
-          dustGroup.quaternion.copy(camera.quaternion).multiply(STARDUST_TILT_QUAT)
+          dustGroup.quaternion.copy(anchorCamera.quaternion).multiply(STARDUST_TILT_QUAT)
           dustGroup.scale.setScalar(discR)
-          const projFactor = stardustRenderer.domElement.height * 0.5 * camera.projectionMatrix.elements[5]
-          const centerDistance = Math.max(0.1, camera.position.distanceTo(stardustCenterScratch))
+          const projFactor = stardustRenderer.domElement.height * 0.5 * anchorCamera.projectionMatrix.elements[5]
+          const centerDistance = Math.max(0.1, anchorCamera.position.distanceTo(stardustCenterScratch))
           const pxPerUnit = (projFactor * discR) / centerDistance
           const pointsMaterial = dustSystem.points.material as THREE.ShaderMaterial
           pointsMaterial.uniforms.uProjFactor.value = projFactor
@@ -5358,10 +5397,14 @@ export default function KnowledgeGraph3D({
       // When the ride ends, one clear wipes the overlay back to
       // transparent instead of leaving the last frame parked.
       if (dust.active && dustSystem) {
-        stardustCamera.position.copy(camera.position)
-        stardustCamera.quaternion.copy(camera.quaternion)
-        stardustCamera.projectionMatrix.copy(camera.projectionMatrix)
-        stardustCamera.projectionMatrixInverse.copy(camera.projectionMatrixInverse)
+        // Render through the frame's anchor camera (v1.2.3): the live
+        // camera normally, the universe-snapshot camera while the ride
+        // runs under appMode 'summon' — the same camera the dust was
+        // positioned through, so the two never disagree.
+        stardustCamera.position.copy(dustAnchorCamera.position)
+        stardustCamera.quaternion.copy(dustAnchorCamera.quaternion)
+        stardustCamera.projectionMatrix.copy(dustAnchorCamera.projectionMatrix)
+        stardustCamera.projectionMatrixInverse.copy(dustAnchorCamera.projectionMatrixInverse)
         stardustRenderer.render(stardustScene, stardustCamera)
         stardustOverlayDirty = true
       } else if (stardustOverlayDirty) {
