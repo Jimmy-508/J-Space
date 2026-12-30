@@ -2322,6 +2322,13 @@ const createComet = (texture: THREE.Texture) => {
 // the house motion-blur envelope (applyFocusMotionBlur, the same
 // mechanism as the focus flights) to its peak over the switch point —
 // the cut happens inside the blur + dust cloud and is never seen.
+//
+// v1.2.2 (Jimmy, after watching v1.2.1): two refinements — the cloud
+// opens wider (spread multipliers on spiral growth + burst speed,
+// timing untouched), and the dust no longer renders inside the main
+// canvas: it lives on a separate overlay canvas composited above the
+// blurred scene, so the blur cover softens only the scene it is
+// hiding and the motes + trails stay sharp for the whole ride.
 // ---------------------------------------------------------------------------
 export const SUMMON_TRANSITION_MS = 1150
 export const SUMMON_TRANSITION_SWITCH_MS = 600
@@ -2333,6 +2340,16 @@ const STARDUST_COUNT = STARDUST_MAIN_COUNT + STARDUST_CORE_COUNT
 // the params below are authored against it and rescaled by the real
 // disc radius at runtime.
 const STARDUST_REF_DISC_PX = 130
+// Spread widening (v1.2.2, Jimmy: the firework should open wider and
+// grander): spiral growth and burst speeds scale up together — the
+// cloud's max radius goes 4.94 → 6.76 disc units (+37%), the ring at
+// the 600ms switch point 2.62 → 3.54 — while every timing value
+// (delays, spiral durations, lifetimes, the 1150/600ms structure)
+// stays exactly as authored for v1.2.1. The return trip reads the
+// same poses backwards, so the convergence start opens by the same
+// amount with no extra code.
+const STARDUST_SPREAD_GROW_MUL = 1.3
+const STARDUST_SPREAD_BURST_MUL = 1.4
 
 // mulberry32: the burst layout is identical on every run (and identical
 // for the mirrored return), like every other seeded system in this file.
@@ -2403,10 +2420,10 @@ const buildStardustParams = (): StardustParams => {
     params.rad0[index] = rad0
     params.ang0[index] = ang0
     params.omega[index] = (3.1 + rand() * 1.1) * (1.18 - rad0 * 0.38)
-    params.grow[index] = 0.52 + rand() * 0.42 + rad0 * 0.09
+    params.grow[index] = (0.52 + rand() * 0.42 + rad0 * 0.09) * STARDUST_SPREAD_GROW_MUL
     params.spiralDur[index] = spiralDur
     params.delay[index] = delay
-    params.burst[index] = (burstMin + rand() * (burstMax - burstMin)) / STARDUST_REF_DISC_PX
+    params.burst[index] = ((burstMin + rand() * (burstMax - burstMin)) / STARDUST_REF_DISC_PX) * STARDUST_SPREAD_BURST_MUL
     // Life is clamped so the very last mote has faded by the timeline
     // end (the transition completes at exactly STARDUST_TOTAL_S).
     params.life[index] = Math.min(
@@ -3188,6 +3205,21 @@ export default function KnowledgeGraph3D({
     scene.add(camera)
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' })
     renderer.setClearColor(0x030713, 0)
+    // Stardust overlay layer (v1.2.2): the summon-transition dust
+    // lives in its own scene on a second, transparent canvas stacked
+    // over the main one. The house motion-blur cover is a CSS filter
+    // on the main canvas only (see styles.css), so the motes stay
+    // sharp while the scene underneath blurs over the switch point —
+    // Jimmy: the particles must not be covered by the blur. The
+    // overlay camera mirrors the main camera every frame the dust is
+    // active, and size/pixel-ratio stay in lockstep with the main
+    // renderer (governor included) so the two layers stay registered.
+    const stardustScene = new THREE.Scene()
+    const stardustCamera = new THREE.PerspectiveCamera(55, 1, 0.1, 500)
+    const stardustRenderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' })
+    stardustRenderer.setClearColor(0x000000, 0)
+    stardustRenderer.domElement.classList.add('stardust-overlay-canvas')
+    let stardustOverlayDirty = false
     const syncRendererSize = () => {
       const width = mount.clientWidth
       const height = mount.clientHeight
@@ -3198,9 +3230,12 @@ export default function KnowledgeGraph3D({
       renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.6))
       pixelRatioGovernorRef.current.ratio = Math.min(window.devicePixelRatio, 1.6)
       renderer.setSize(width, height, false)
+      stardustRenderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.6))
+      stardustRenderer.setSize(width, height, false)
       imageViewerRef.current?.resize()
     }
     mount.appendChild(renderer.domElement)
+    mount.appendChild(stardustRenderer.domElement)
     syncRendererSize()
     // Lighting rebalance (material pass): with three r155+ physical
     // lights, a decay-2 point light at scene distance contributed
@@ -3233,9 +3268,17 @@ export default function KnowledgeGraph3D({
     // Summon transition stardust: built once at scene init (geometry,
     // sprite texture, seeded params) so the first entry pays no build
     // cost — same prewarm discipline as the black-hole stack below.
+    // The group belongs to the overlay scene (v1.2.2), not the main
+    // scene, so the CSS motion-blur cover never reaches it.
     const stardust = createStardustTransition()
-    scene.add(stardust.group)
+    stardustScene.add(stardust.group)
     stardustRef.current = stardust
+    // One parked warm render (every mote alpha is 0, so the frame is
+    // fully transparent): compiles the overlay programs and uploads
+    // the buffers at init instead of on the first transition frame.
+    stardust.group.visible = true
+    stardustRenderer.render(stardustScene, camera)
+    stardust.group.visible = false
     const nebulaLayer = [
       { color: 0x27456f, opacity: 0.215, position: [-30, 12, -72], scale: [60, 32, 1] },
       { color: 0x3b527d, opacity: 0.16, position: [34, -8, -84], scale: [54, 28, 1] },
@@ -4022,6 +4065,11 @@ export default function KnowledgeGraph3D({
               prGovernor.badStreak = 0
               renderer.setPixelRatio(prGovernor.ratio)
               renderer.setSize(mount.clientWidth, mount.clientHeight, false)
+              // The stardust overlay follows the same governed ratio
+              // so its buffer size (and the mote projection factor
+              // derived from it) stays registered with the main canvas.
+              stardustRenderer.setPixelRatio(prGovernor.ratio)
+              stardustRenderer.setSize(mount.clientWidth, mount.clientHeight, false)
             }
           } else {
             prGovernor.badStreak = 0
@@ -4420,6 +4468,9 @@ export default function KnowledgeGraph3D({
         // inside peak blur + the densest dust and is never seen. This
         // block runs after every other blur writer in the frame, so
         // the envelope owns the mount while the transition plays.
+        // Since v1.2.2 the CSS blur reaches only the main canvas —
+        // the dust itself is composited sharp from the overlay canvas
+        // (see the overlay pass at the end of this frame).
         const blurProgress = THREE.MathUtils.clamp((nowMs - dust.startedAt) / SUMMON_TRANSITION_MS, 0, 1)
         applyFocusMotionBlur(mount, blurProgress, 4.2, 1.035)
         dust.blurApplied = true
@@ -4441,7 +4492,7 @@ export default function KnowledgeGraph3D({
           dustGroup.position.copy(stardustCenterScratch)
           dustGroup.quaternion.copy(camera.quaternion).multiply(STARDUST_TILT_QUAT)
           dustGroup.scale.setScalar(discR)
-          const projFactor = renderer.domElement.height * 0.5 * camera.projectionMatrix.elements[5]
+          const projFactor = stardustRenderer.domElement.height * 0.5 * camera.projectionMatrix.elements[5]
           const centerDistance = Math.max(0.1, camera.position.distanceTo(stardustCenterScratch))
           const pxPerUnit = (projFactor * discR) / centerDistance
           const pointsMaterial = dustSystem.points.material as THREE.ShaderMaterial
@@ -5300,6 +5351,23 @@ export default function KnowledgeGraph3D({
         renderer.render(summonScene, camera)
         renderer.autoClear = true
       }
+      // Stardust overlay pass (v1.2.2): drawn last, on its own canvas,
+      // with a camera mirrored from the main one — the dust lands on
+      // the exact pixels the main scene would have put it on, but the
+      // CSS motion-blur cover on the main canvas never touches it.
+      // When the ride ends, one clear wipes the overlay back to
+      // transparent instead of leaving the last frame parked.
+      if (dust.active && dustSystem) {
+        stardustCamera.position.copy(camera.position)
+        stardustCamera.quaternion.copy(camera.quaternion)
+        stardustCamera.projectionMatrix.copy(camera.projectionMatrix)
+        stardustCamera.projectionMatrixInverse.copy(camera.projectionMatrixInverse)
+        stardustRenderer.render(stardustScene, stardustCamera)
+        stardustOverlayDirty = true
+      } else if (stardustOverlayDirty) {
+        stardustRenderer.clear()
+        stardustOverlayDirty = false
+      }
     }
     animate()
 
@@ -5401,6 +5469,8 @@ export default function KnowledgeGraph3D({
         system.texture.dispose()
         stardustRef.current = null
       }
+      stardustRenderer.dispose()
+      mount.removeChild(stardustRenderer.domElement)
       mount.removeChild(renderer.domElement)
     }
   }, [])

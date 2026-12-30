@@ -148,9 +148,24 @@ button:disabled {
   -webkit-user-drag: none;
 }
 
-.graph-canvas.is-focus-transitioning canvas {
+.graph-canvas.is-focus-transitioning canvas:not(.stardust-overlay-canvas) {
   filter: blur(var(--scene-focus-blur, 0px)) brightness(1);
   opacity: 1;
+  transform: scale(var(--scene-focus-scale, 1));
+}
+
+/* Summon-transition stardust overlay (v1.2.2): the dust renders on
+   its own canvas stacked over the main one so the motion-blur cover
+   above never softens the motes. It still rides the same focus
+   scale as the main canvas, so the cloud stays registered on the
+   summon star while the scene underneath blurs. */
+.graph-canvas canvas.stardust-overlay-canvas {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.graph-canvas.is-focus-transitioning canvas.stardust-overlay-canvas {
   transform: scale(var(--scene-focus-scale, 1));
 }
 
